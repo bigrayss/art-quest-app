@@ -72,6 +72,7 @@ class TaskOptions(BaseModel):
     seq_index: int = 0
     client_offered: List[str] = []          # 客户端实际摆出来的卡的 key，按顺序（题 id 或家族 id）
     client_done: List[str] = []             # 客户端以为做完了的（对照用，不当权威）
+    skipped: List[str] = []                 # 首访列表上孩子叉掉的题（只在浏览器里，只能客户端报）；规则把它们排到队尾
     client_new: List[str] = []              # 打了 NEW 的（seen_tasks 只在浏览器里，只能客户端报）
     app_version: str = ""
 
@@ -180,6 +181,8 @@ class Stroke(BaseModel):
     layer: str = ""
     seed: int = 0
     engine: str = ""
+    # 专业版的自定义笔刷：{name, base, p:{参数: 数}}。引擎按它重算这支笔（paint.js 的 brushFrom），所以每一笔自己带着。
+    brush: Optional[Dict[str, Any]] = None
     zoom: float = 1.0
     # `None` in a slot means the device does not measure that channel — a mouse
     # reports a constant 0.5 pressure, which is not a reading
@@ -192,6 +195,21 @@ class Stroke(BaseModel):
         if isinstance(data, dict) and "op" not in data and data.get("erase"):
             data = dict(data, op="erase")
         return data
+
+
+    @field_validator("brush")
+    @classmethod
+    def _tidy_brush(cls, v):
+        """只留认识的形状：名字、从哪支笔改、一小张「参数 → 数」的表（纸纹是个名字）。范围由引擎自己夹。"""
+        if not isinstance(v, dict):
+            return None
+        p = {}
+        for k, x in list((v.get("p") or {}).items())[:24] if isinstance(v.get("p"), dict) else []:
+            if k == "grain" and isinstance(x, str):
+                p[k] = x[:12]
+            elif isinstance(x, (int, float)) and not isinstance(x, bool) and x == x and abs(x) < 1e6:
+                p[str(k)[:16]] = float(x)
+        return {"name": str(v.get("name") or "")[:40], "base": str(v.get("base") or "")[:20], "p": p}
 
 
 class LogBatch(BaseModel):

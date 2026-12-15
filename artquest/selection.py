@@ -76,7 +76,7 @@ def _cand(q: Dict[str, Any], done: Set[str], **extra: Any) -> Dict[str, Any]:
 def compute(entrypoint: str, who: Dict[str, Any], done_ids: Iterable[str], *,
             age: Optional[int] = None, age_source: str = "", first_visit: bool = True,
             sequence: Optional[List[str]] = None, seq_index: int = 0, dim: str = "",
-            tier: str = TIER) -> Dict[str, Any]:
+            tier: str = TIER, skipped: Optional[Iterable[str]] = None) -> Dict[str, Any]:
     """按规则算一次「该摆什么」。纯函数：输入全在参数里，所以记下来就能复现。"""
     done = set(done_ids or [])
     entrypoint = entrypoint if entrypoint in ENTRYPOINTS else "map"
@@ -130,6 +130,13 @@ def compute(entrypoint: str, who: Dict[str, Any], done_ids: Iterable[str], *,
             for f in UNLOCK_ORDER:
                 if rnd < len(per_fam[f]):
                     sequence_q.append(per_fam[f][rnd])
+        # 孩子在首访列表上叉掉的题（2026-11-24）：不删，排到队尾——前面的都画完了它才回来。画过的不算跳过。
+        # 有跳过的才往 history 里记这一项（没有就和以前的记录一个样）
+        ids = {q["id"] for q in sequence_q}
+        skip = {t for t in (skipped or []) if t in ids and t not in done}
+        if skip:
+            out["history"]["skipped_task_ids"] = sorted(skip)
+            sequence_q = [q for q in sequence_q if q["id"] not in skip] + [q for q in sequence_q if q["id"] in skip]
         pending, finished, rest = [], [], 0
         for q in sequence_q:
             if q["id"] in done:
@@ -138,7 +145,7 @@ def compute(entrypoint: str, who: Dict[str, Any], done_ids: Iterable[str], *,
                 pending.append(q)
             else:
                 rest += 1
-        out["candidates"] = [_cand(q, done, position=i) for i, q in enumerate(sequence_q)]
+        out["candidates"] = [_cand(q, done, position=i, **({"skipped": True} if q["id"] in skip else {})) for i, q in enumerate(sequence_q)]
         out["offered"] = [{"position": i, "task_id": q["id"], "family": q.get("family", ""), "locked": False, "finished": False}
                           for i, q in enumerate(pending)]
         out["finished"] = [q["id"] for q in finished]
@@ -193,7 +200,8 @@ def history_key(decision: Dict[str, Any]) -> str:
     return "|".join([decision.get("rules_version", ""), decision.get("task_version", ""), decision.get("bank_version", ""),
                      decision.get("entrypoint", ""), decision.get("rule", ""), str(r.get("age")), r.get("band", "") or "",
                      r.get("dim", "") or "", ",".join(h.get("done_task_ids") or []),
-                     decision.get("selection_policy") or "rules", ",".join(sequence_keys(decision))])
+                     decision.get("selection_policy") or "rules", ",".join(sequence_keys(decision))]
+                    + ([",".join(h["skipped_task_ids"])] if h.get("skipped_task_ids") else []))
 
 
 def sequence_keys(decision: Dict[str, Any]) -> List[str]:
@@ -226,7 +234,7 @@ def pool_for(decision: Dict[str, Any]) -> List[str]:
         fixed = {o.get("task_id") for o in decision.get("offered") or []} - {
             (decision.get("offered") or [])[i].get("task_id") for i in free_slots(decision)}
         return [c["task_id"] for c in decision.get("candidates") or []
-                if not c.get("done") and not c.get("bank") and c["task_id"] not in fixed]
+                if not c.get("done") and not c.get("bank") and not c.get("skipped") and c["task_id"] not in fixed]
     if rule == "recommend_for":
         return [o.get("family") for o in decision.get("offered") or []]
     return []

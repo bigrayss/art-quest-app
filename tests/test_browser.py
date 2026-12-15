@@ -12,6 +12,7 @@ Skipped unless Playwright and a Chrome build are both available:
     .venv/bin/python -m unittest tests.test_browser -v
 """
 import json
+import os
 import socket
 import threading
 import time
@@ -771,6 +772,89 @@ class ZoomKeepsStrokesInCanvasSpace(unittest.TestCase):
         offer = next(o for o in selx["offers"] if o["offer_id"] == selx["offer_id"])
         self.assertEqual(m["quest_id"], offer["picks"]["M9"], "摆的是服务端抽的那一道")
         self.assertEqual(m["task"]["family"] if m.get("task") else "M9", "M9")
+
+    def test_the_model_line_is_in_plain_sight_on_the_me_page(self):
+        """「模型」那一行摆在「我的」页的明面上，不用展开「这台设备」就看得见。"""
+        if type(self) is not ZoomKeepsStrokesInCanvasSpace:
+            self.skipTest("基类跑一次就够")
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(viewport={"width": 1194, "height": 834})
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.set_default_timeout(15000)
+            page.add_init_script("localStorage.setItem('artquest.tour/2','1'); localStorage.setItem('artquest.acct_prompted','1')")
+            page.goto(self.base)
+            try:
+                page.wait_for_selector("#view-world:not(.hidden)", timeout=8000)
+                page.click("#btn-enter-world")
+            except PWTimeout:
+                pass
+            page.click('#tabbar [data-tab="me"]')
+            page.wait_for_selector("#me-model", state="visible")
+            self.assertFalse(page.eval_on_selector("#techbox", "e=>e.open"))
+            self.assertEqual(page.eval_on_selector("#backend-badge", "e=>!!e.closest('#techbox')"), False)
+            self.assertIn("本地", page.inner_text("#backend-badge"))     # 测试环境没有 key：报本地引擎
+            self.assertNotIn("{", page.inner_text("#backend-badge"))
+            self.assertNotIn("ok", page.eval_on_selector("#me-model", "e=>e.className").split())
+            shots = os.environ.get("ARTQUEST_SHOTS")
+            if shots:
+                page.locator("#me-model").scroll_into_view_if_needed()
+                page.screenshot(path=os.path.join(shots, "me_model.png"))
+            self.assertEqual(errors, [])
+            browser.close()
+
+    def test_a_daily_task_can_be_skipped_with_the_cross_and_put_back(self):
+        """首访列表上每道没画的日常任务右上角有个叉：叉掉的排到队尾、下一道补进来；服务端按同一条规则算，逐位一致；能放回来。"""
+        if type(self) is not ZoomKeepsStrokesInCanvasSpace:
+            self.skipTest("基类跑一次就够")
+        import artquest.config as cfg_mod
+        from artquest import selection as sel
+        old = cfg_mod.FIRST_VISIT_BANK
+        cfg_mod.FIRST_VISIT_BANK = True
+        todo = "e=>e.map(x=>x.dataset.key)"
+        cards = "#quest-grid .map-col.todo .quest-card:not(.locked)"
+        try:
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(channel="chrome")
+                page = browser.new_page(viewport={"width": 1194, "height": 834})
+                errors = []
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                page.set_default_timeout(15000)
+                page.add_init_script("localStorage.setItem('artquest.tour/2','1'); localStorage.setItem('artquest.acct_prompted','1')")
+                page.goto(self.base)
+                try:
+                    page.wait_for_selector("#view-world:not(.hidden)", timeout=8000)
+                    page.click("#btn-enter-world")
+                except PWTimeout:
+                    pass
+                page.wait_for_selector("#age-gate:not(.hidden)")
+                page.fill("#age-gate-input", "9")
+                page.click("#btn-age-gate")
+                page.wait_for_selector(cards)
+                page.wait_for_timeout(600)
+                first = page.eval_on_selector_all(cards, todo)
+                self.assertEqual(page.eval_on_selector_all(cards + " [data-skip]", "e=>e.length"), 5)
+                self.assertEqual(page.eval_on_selector_all("#quest-grid .quest-card.locked [data-skip]", "e=>e.length"), 0)
+                with page.expect_response(lambda r: "/task-options" in r.url) as info:
+                    page.click(cards + " >> nth=1 >> [data-skip]")
+                report = info.value.json()
+                after = page.eval_on_selector_all(cards, todo)
+                expect = sel.offered_keys(sel.compute("map", {"anon_id": "x"}, [], age=9, skipped=[first[1]]))
+                self.assertEqual(after, expect)
+                self.assertEqual(after[:4], [first[0]] + first[2:])
+                self.assertTrue(report["match"]["same_order"], report["match"])
+                self.assertFalse(page.is_visible("#view-draw"), "叉掉不是开画")
+                if os.environ.get("ARTQUEST_SHOTS"):
+                    page.wait_for_timeout(400)
+                    page.screenshot(path=os.environ["ARTQUEST_SHOTS"] + "/daily_skip.png", full_page=True)
+                page.click("#daily-undo")
+                page.wait_for_function("document.querySelectorAll('#quest-grid .ct-undo').length === 0")
+                self.assertEqual(page.eval_on_selector_all(cards, todo), first)
+                browser.close()
+            self.assertEqual(errors, [], "JS errors on the page")
+        finally:
+            cfg_mod.FIRST_VISIT_BANK = old
 
     def test_the_first_visit_map_matches_the_server_s_rules_before_and_after_a_drawing(self):
         """首访地图（年龄段五道 + 画完一张补一道 M 族）：浏览器摆的和服务端按同一套规则算的逐位一致。

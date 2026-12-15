@@ -68,6 +68,22 @@ class Rules(unittest.TestCase):
         fams = [o["family"] for o in d3["offered"]]
         self.assertEqual(fams, ["M6", "M3", "M4", "M5", "M1"])
 
+    def test_a_skipped_task_goes_to_the_back_of_the_queue_and_the_next_one_takes_its_slot(self):
+        d = sel.compute("map", self.WHO, [], age=9)
+        offered = [o["task_id"] for o in d["offered"]]
+        d2 = sel.compute("map", self.WHO, [], age=9, skipped=[offered[1], "no-such-task"])
+        offered2 = [o["task_id"] for o in d2["offered"]]
+        self.assertEqual(offered2[:4], [offered[0]] + offered[2:])
+        self.assertEqual(offered2[4], sel.tier_forms("M9")[0]["id"])          # 空出来的位置补进下一道
+        self.assertEqual(d2["history"]["skipped_task_ids"], [offered[1]])     # 记进输入里，决策能复现
+        self.assertEqual(d2["candidates"][-1]["task_id"], offered[1])         # 没删，在队尾
+        self.assertNotEqual(sel.history_key(d), sel.history_key(d2))
+        self.assertNotIn(offered[1], sel.pool_for(d2))
+        # 画过的不算跳过；没有跳过的时候记录和以前一个样
+        d3 = sel.compute("map", self.WHO, [offered[1]], age=9, skipped=[offered[1]])
+        self.assertNotIn("skipped_task_ids", d3["history"])
+        self.assertEqual(d3["finished"], [offered[1]])
+
     def test_no_age_is_a_gate_and_out_of_range_falls_back_to_the_family_map(self):
         d = sel.compute("map", self.WHO, [], age=None)
         self.assertEqual((d["rule"], d["gate"], d["offered"]), ("bank_rotation", "age", []))

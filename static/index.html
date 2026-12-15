@@ -347,6 +347,9 @@
   </div>
   <div class="story student-only" id="story"></div>
 
+  <!-- 模型这一行摆在明面上（2026-12-13 从「这台设备」里搬出来）：有 key 时报「ecnu-plus · 正常 / 钥匙到期了 / 暂时连不上」，
+       没 key 时报本地引擎。平常话；正常时小点是绿的，别的时候是灰的，不标红 -->
+  <div class="me-model" id="me-model"><i class="me-model-dot"></i><span>模型</span><b id="backend-badge" data-no-i18n></b></div>
   <!-- 导览和「这台设备」并成一行：这一屏要装在一页里 -->
   <div class="me-foot">
   <button class="secondary student-only" id="btn-guide-again"><i data-icon="bulb" data-size="17"></i>再看一次导览</button>
@@ -362,8 +365,6 @@
     <summary><i data-icon="sliders" data-size="16"></i>这台设备<span class="me-sync hidden" id="me-sync"></span></summary>
     <div class="infolist">
       <div class="info"><span>当前版本</span><b id="shell-badge"></b></div>
-      <!-- 模型这一行（2026-11-10）：有 key 时报「ecnu-plus · 正常 / 钥匙到期了 / 暂时连不上」，没 key 时报本地引擎。平常话，不标色 -->
-      <div class="info"><span>模型</span><b id="backend-badge" data-no-i18n></b></div>
       <div class="info"><span>本机代号</span><b id="anon-badge"></b></div>
       <div class="info"><span>全部记录</span><b><a id="export-link" href="/api/v1/sessions" target="_blank">导出 JSON</a></b></div>
     </div>
@@ -451,6 +452,7 @@
         <button id="btn-zoom-in" data-name="放大" title="放大" aria-label="放大"><i data-icon="zoomIn" data-size="18"></i></button>
       </div>
       <span class="dock-sep"></span>
+      <button class="dockbtn hidden" id="btn-brushes" title="我的笔刷" aria-label="我的笔刷"><i data-icon="sliders" data-size="18"></i></button>
       <button class="dockbtn hidden" id="btn-layers" data-name="图层" title="图层" aria-label="图层"><i data-icon="layers" data-size="18"></i></button>
       <button class="dockbtn" id="btn-clear" data-name="清空" title="清空画布" aria-label="清空画布"><i data-icon="trash" data-size="18"></i></button>
       <button class="dockbtn" id="btn-download" data-name="保存" title="保存到设备" aria-label="保存到设备"><i data-icon="download" data-size="18"></i></button>
@@ -687,17 +689,39 @@
 <!-- 给伙伴起名字 -->
 <!-- 专业版：进任务之前先定画布 -->
 <div class="modal hidden" id="canvas-modal">
-  <div class="modal-card">
+  <div class="modal-card cv-card">
     <h3>选一张画布</h3>
     <div class="edition"><div class="seg" id="cv-seg"><button data-edition="daily">日常版</button><button data-edition="pro">专业版</button></div></div>
     <p class="muted hidden" id="cv-daily">日常版是一张 1024 × 704 的画布，四支笔。</p>
     <div class="hidden" id="cv-pro">
       <div class="cv-presets" id="cv-presets"></div>
-      <div class="cv-custom hidden" id="cv-custom"><input id="cv-w" type="number" min="256" max="4096" step="1" aria-label="宽">×<input id="cv-h" type="number" min="256" max="4096" step="1" aria-label="高"></div>
+      <div class="cv-custom hidden" id="cv-custom">
+        <label>宽<input id="cv-w" type="number" inputmode="numeric" min="256" max="4096" step="1"></label><span class="cv-x" aria-hidden="true">×</span>
+        <label>高<input id="cv-h" type="number" inputmode="numeric" min="256" max="4096" step="1"></label>
+        <span class="cv-range" data-no-i18n>256 – 4096</span></div>
     </div>
     <div class="actions column">
       <button class="primary" id="canvas-go">开始画</button>
       <button class="ghost" id="canvas-cancel">返回</button>
+    </div>
+  </div>
+</div>
+<div class="modal hidden" id="brush-modal">
+  <div class="modal-card bs-card">
+    <h3>我的笔刷</h3>
+    <div class="bs-list" id="bs-list"></div>
+    <canvas class="bs-preview" id="bs-preview" width="560" height="140" aria-label="试笔"></canvas>
+    <div class="bs-scroll">
+      <label class="bs-name">名字<input id="bs-name" type="text" maxlength="12"></label>
+      <p class="bs-cap">从哪支笔改</p>
+      <div class="bs-chips" id="bs-bases"></div>
+      <div id="bs-params"></div>
+    </div>
+    <p class="acct-err hidden" id="bs-msg"></p>
+    <div class="bs-acts">
+      <button class="ghost" id="bs-del">删除</button>
+      <button class="ghost" id="bs-close">返回</button>
+      <button class="primary" id="bs-use">用这支笔</button>
     </div>
   </div>
 </div>

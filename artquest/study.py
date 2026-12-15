@@ -57,6 +57,9 @@ DEFAULT_CONDITION: Dict[str, Any] = {
     # llm = 模型在冻结候选里排序；agent = 预留（同一契约，现在回退 rules 并记 policy_unavailable）。
     # 在决策生成之前由协议分配、冻进 session；实际执行的臂另记在 selection.executed_policy。
     "selection_policy": "rules",   # rules | llm | agent
+    # 日常版 / 专业版锁在哪一套（2026-12-15，工作坊要全组用专业版写生）："" = 学生自己在「我的」里切；
+    # daily / pro = 这一组锁死，「我的」里的开关收起来。网址上 ?edition=pro 是同一把锁。
+    "edition": "",                 # "" | daily | pro
 }
 
 # A protocol says which *families* a child must cover, which parallel form they
@@ -116,6 +119,8 @@ def resolve_condition(overrides: Optional[Dict[str, Any]] = None, group: str = "
         if cond.get("ui") == "quiet":
             ov.pop("ui", None)
         cond.update(ov)
+    if cond.get("edition") not in ("daily", "pro"):
+        cond["edition"] = ""
     if cond.get("ui") == "full":        # 完整版已删（2026-10-12）：旧客户端 / 旧 study.json 送来的 full 一律按简单版
         cond["ui"] = "simple"
     return cond

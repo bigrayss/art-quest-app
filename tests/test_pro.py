@@ -147,6 +147,92 @@ class ProEdition(unittest.TestCase):
         (d / "final.png").write_bytes(base64.b64decode(url.split(",", 1)[1]))
         self.assertTrue(check_final(d, built)["exact"])
 
+    @unittest.skipUnless(shutil.which("node"), "重放要 Node")
+    def test_a_custom_brush_is_saved_used_and_replayed_pixel_for_pixel(self):
+        """「我的笔刷」：从一支内置笔改几项参数存下来；用它画的每一笔带着这份参数进日志，服务器按日志重放和屏幕逐像素一样。"""
+        import os
+        from artquest.config import SESSIONS_DIR
+        from artquest.reconstruct import paint_ops, rebuild
+        from artquest.storage import session_events, session_strokes
+
+        shots = os.environ.get("ARTQUEST_SHOTS")
+        errors, before = [], self._ids()
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(viewport={"width": 1366, "height": 900})
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            screen_of, drag, stroke_from = self._paint(page)
+
+            def curve(cx, cy, w, bend):
+                a = screen_of(cx, cy)
+                page.mouse.move(*a)
+                page.mouse.down()
+                for i in range(1, 13):
+                    page.mouse.move(a[0] + w * i / 12, a[1] + bend * (i / 12) * (1 - i / 12) * 4)
+                page.mouse.up()
+
+            def slide(key, value):
+                page.evaluate("""([k, v]) => { const el = document.querySelector(`#bs-params input[data-k="${k}"]`);
+                    el.value = v; el.dispatchEvent(new Event('input', {bubbles: true})) }""", [key, value])
+
+            curve(120, 100, 380, 30)                              # 内置铅笔：这一笔不带自定义参数
+            self.assertTrue(page.is_visible("#btn-brushes"))
+            page.click("#btn-brushes")
+            page.wait_for_selector("#brush-modal:not(.hidden) #bs-params input")
+            page.click('#bs-bases [data-base="ink"]')
+            self.assertEqual(page.eval_on_selector_all("#bs-params input[data-k]", "e=>e.map(x=>x.dataset.k)"),
+                             ["size", "spacing", "hard", "flow", "pSize", "pFlow", "tilt", "grainAmt", "bristle", "load", "wet", "smooth"])
+            blank = page.evaluate("() => { const c = document.querySelector('#bs-preview'); return c.toDataURL() }")
+            slide("size", 4.5); slide("bristle", 1); slide("wet", 0.2); slide("grainAmt", 0.8)
+            page.click('#bs-grains [data-grain="rough"]')
+            page.wait_for_timeout(200)
+            self.assertNotEqual(page.evaluate("() => document.querySelector('#bs-preview').toDataURL()"), blank, "试笔跟着参数变")
+            page.fill("#bs-name", "枯笔")
+            if shots:
+                page.screenshot(path=shots + "/brush_studio.png")
+            page.click("#bs-use")
+            self.assertFalse(page.is_visible("#brush-modal"))
+            self.assertEqual(page.inner_text("#dock-name"), "枯笔")
+            self.assertEqual(page.eval_on_selector_all("#tools button.active", "e=>e.length"), 0)
+            curve(120, 260, 420, 50)
+            curve(200, 420, 380, -60)
+            # 再开一次：存着的那支在，还能改；换成油画底子再存一支
+            page.click("#btn-brushes")
+            self.assertEqual(page.inner_text("#bs-list .bs-chip.on"), "枯笔")
+            page.click("#bs-list .bs-chip.new")
+            page.click('#bs-bases [data-base="oil"]')
+            self.assertIn("pickup", page.eval_on_selector_all("#bs-params input[data-k]", "e=>e.map(x=>x.dataset.k)"))
+            slide("relief", 0.3); slide("pickup", 1); slide("size", 6)
+            page.fill("#bs-name", "厚涂")
+            page.click("#bs-use")
+            curve(300, 300, 300, 80)
+            page.click('#tools [data-tool="charcoal"]')            # 点回内置的笔：不再是自定义
+            self.assertEqual(page.inner_text("#dock-name"), "炭笔")
+            curve(150, 600, 400, 20)
+            page.wait_for_timeout(300)
+            saved = page.evaluate("() => JSON.parse(localStorage.getItem('artquest.brushes')).map(b => [b.name, b.base])")
+            url = page.evaluate("() => document.querySelector('#canvas').toDataURL('image/png')")
+            page.evaluate("ArtLog.flush()")
+            page.wait_for_timeout(1200)
+            browser.close()
+
+        self.assertEqual(errors, [])
+        self.assertEqual(saved, [["枯笔", "ink"], ["厚涂", "oil"]])
+        sid = (self._ids() - before).pop()
+        d = SESSIONS_DIR / sid
+        strokes, events = session_strokes(d), session_events(d)
+        self.assertEqual([s["tool"] for s in strokes], ["pencil", "ink", "ink", "oil", "charcoal"])     # 工具还是它的底子
+        self.assertEqual([(s.get("brush") or {}).get("name") for s in strokes], [None, "枯笔", "枯笔", "厚涂", None])
+        self.assertNotIn("brush", strokes[0])
+        self.assertEqual(strokes[1]["brush"]["p"], {"size": 4.5, "bristle": 1.0, "wet": 0.2, "grainAmt": 0.8, "grain": "rough"})
+        ops = paint_ops(events, strokes)
+        self.assertEqual([("custom" in op) for op in ops], [False, True, True, True, False])
+        built = rebuild(d)
+        self.assertEqual(built["replayed"], "node")
+        on_screen = Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))).convert("RGB")
+        diff = ImageChops.difference(built["image"], on_screen).getbbox()
+        self.assertIsNone(diff, f"replay and screen differ inside {diff}")
+
     def test_a_tall_canvas_is_shown_whole(self):
         """自定义画布不是 1024:704 了：竖幅的也得整张看得见、不变形，落笔还在笔尖底下。"""
         with sync_playwright() as pw:
@@ -201,6 +287,88 @@ class ProEdition(unittest.TestCase):
             got = page.evaluate("() => { const c = document.querySelector('#canvas'); return [c.width, c.height, document.body.classList.contains('pro')] }")
             self.assertEqual(got, [2048, 2048, True])
             browser.close()
+
+    def test_a_study_group_locks_the_pro_edition_and_keeps_the_screen_clear(self):
+        """工作坊那一组（2026-12-15）：组里锁专业版——浏览器里存的是日常版也照样进专业版，开关收起来；
+        竖屏上研究员那一条只占一行；彩点不出场的组不放导览；不给看成长的组交画后没有「新徽章」卡和调试那一行。"""
+        import os
+
+        from artquest import study as study_mod
+        shots = os.environ.get("ARTQUEST_SHOTS")
+        gm = {"ui": "simple", "feedback_source": "none", "dialogue_mode": "none",
+              "growth_display": "none", "gallery_display": "none", "edition": "pro"}
+        self.assertEqual(study_mod.resolve_condition(group="none-such")["edition"], "")
+        study_mod.save_study({"groups": {"gm": gm, "bad": {"edition": "huge"}}})
+        before = self._ids()
+        try:
+            self.assertEqual(study_mod.resolve_condition(group="gm")["edition"], "pro")
+            self.assertEqual(study_mod.resolve_condition(group="bad")["edition"], "")
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(channel="chrome")
+                page = browser.new_page(viewport={"width": 820, "height": 1180})
+                errors = []
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                page.set_default_timeout(15000)
+                # 没看过导览、浏览器里存的是日常版：两样都是工作坊里真会碰到的
+                page.add_init_script("localStorage.setItem('artquest.acct_prompted','1'); localStorage.setItem('artquest.edition','daily');"
+                                     "localStorage.setItem('artquest.canvas','1536x2048'); sessionStorage.setItem('artquest.entered','1');")
+                page.goto(self.base + "/?study=1&group=gm&pid=T01")
+                try:
+                    page.wait_for_selector("#view-world:not(.hidden)", timeout=8000)
+                    page.click("#btn-enter-world")
+                except Exception:
+                    pass
+                page.wait_for_selector("#quest-grid .quest-card")
+                page.wait_for_selector("#studybar:not(.hidden)")
+                page.wait_for_timeout(700)
+                self.assertTrue(page.is_hidden("#tour"), "彩点不出场的组不自动放导览")
+                bar = page.eval_on_selector("#studybar", "e=>e.getBoundingClientRect().height")
+                self.assertLess(bar, 44, "研究员那一条只占一行")
+                self.assertRegex(page.inner_text("#study-seq"), r"^1 / \d+$")
+                if shots:
+                    page.screenshot(path=shots + "/gm_map.png")
+                page.click('#tabbar [data-tab="me"]')
+                page.wait_for_selector("#me-model", state="visible")
+                self.assertTrue(page.is_hidden("#edition-box"), "锁住了就不摆开关")
+                page.click('#tabbar [data-tab="map"]')
+                page.eval_on_selector("#quest-grid .quest-card:not(.locked)", "e => e.click()")
+                page.click("#btn-today")
+                page.wait_for_selector("#canvas-modal:not(.hidden) .cv-tile")
+                self.assertTrue(page.is_hidden("#cv-seg"))
+                page.click("#canvas-go")
+                page.wait_for_selector("#view-draw:not(.hidden)")
+                got = page.evaluate("() => { const c = document.querySelector('#canvas'); return [c.width, c.height, document.body.classList.contains('pro')] }")
+                self.assertEqual(got, [1536, 2048, True])
+                self.assertEqual(page.evaluate("localStorage.getItem('artquest.edition')"), "daily", "锁不改学生自己存的那个")
+                _, _, stroke = tb.ZoomKeepsStrokesInCanvasSpace._canvas_tools(page)
+                for i in range(6):
+                    stroke(200 + i * 150, 400 + (i % 2) * 300, 160, 120)
+                page.evaluate("ArtLog.flush()")
+                page.wait_for_timeout(1200)
+                page.click("#btn-submit")
+                for sel in ("#btn-skip-revise", "#btn-survey-skip"):
+                    try:
+                        page.wait_for_selector(sel + ":visible", timeout=4000)
+                        page.click(sel)
+                    except Exception:
+                        pass
+                page.wait_for_selector("#view-final:not(.hidden)", timeout=30000)
+                page.wait_for_timeout(1500)
+                if shots:
+                    page.screenshot(path=shots + "/gm_final.png", full_page=True)
+                self.assertTrue(page.is_hidden("#badges-card"), "不给看成长的组没有「新徽章」卡")
+                self.assertTrue(page.is_hidden("#final-meta"), "调试那一行不摆给被试")
+                self.assertTrue(page.is_hidden("#final-scores"))
+                self.assertEqual(errors, [])
+                browser.close()
+            metas = [self._get(f"/api/sessions/{sid}") for sid in self._ids() - before]
+            metas = [m for m in metas if (m.get("participant") or {}).get("participant_id") == "T01" and m.get("status") == "done"]
+            self.assertEqual(len(metas), 1)
+            meta = metas[0]
+            self.assertEqual((meta.get("condition") or {}).get("edition"), "pro")
+            self.assertEqual((meta.get("canvas") or {}).get("edition"), "pro")
+        finally:
+            study_mod.save_study({"groups": {}})
 
     def test_the_daily_edition_is_untouched(self):
         with sync_playwright() as pw:

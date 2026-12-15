@@ -255,7 +255,7 @@ def _ingest(sid: str, events: List[DrawEvent], strokes: List[Stroke]) -> Dict[st
     if events:
         out["events"] = store.append_client(sid, "events", [e.record() for e in events])
     if strokes:
-        out["strokes"] = store.append_client(sid, "strokes", [s.model_dump() for s in strokes])
+        out["strokes"] = store.append_client(sid, "strokes", [{k: v for k, v in s.model_dump().items() if k != "brush" or v} for s in strokes])   # 没用自定义笔刷的笔画不多一个空项
     return out
 
 
@@ -1268,14 +1268,14 @@ def _rep_for(who: Dict[str, Any], before: str = "") -> Dict[str, Any]:
 
 def _decide(who: Dict[str, Any], st: Dict[str, Any], entrypoint: str, *, age: Optional[int], age_source: str = "",
             first_visit: bool = True, sequence: Optional[List[str]] = None, seq_index: int = 0, dim: str = "",
-            allow_model: bool) -> Dict[str, Any]:
+            allow_model: bool, skipped: Optional[List[str]] = None) -> Dict[str, Any]:
     """唯一的选题位置：规则算候选和排位 → 分到的策略在自由位上执行 → 冻进这个身份的决策票。
     同样的输入（含策略）→ 同一个决策，不重算、不重问模型。"""
     with _decide_lock(sel.identity_key(who)):
         for attempt in range(2):
             try:
                 return _decide_once(who, st, entrypoint, age=age, age_source=age_source, first_visit=first_visit,
-                                    sequence=sequence, seq_index=seq_index, dim=dim, allow_model=allow_model)
+                                    sequence=sequence, seq_index=seq_index, dim=dim, allow_model=allow_model, skipped=skipped)
             except KeyError:
                 # 票在算的时候被收走了（刚被消费 + reap）：缓存已经没它，再来一次就是新票
                 if attempt:
@@ -1285,12 +1285,12 @@ def _decide(who: Dict[str, Any], st: Dict[str, Any], entrypoint: str, *, age: Op
 
 def _decide_once(who: Dict[str, Any], st: Dict[str, Any], entrypoint: str, *, age: Optional[int], age_source: str = "",
                  first_visit: bool = True, sequence: Optional[List[str]] = None, seq_index: int = 0, dim: str = "",
-                 allow_model: bool) -> Dict[str, Any]:
+                 allow_model: bool, skipped: Optional[List[str]] = None) -> Dict[str, Any]:
     done = _done_ids_for(who)
     condition = study_mod.resolve_condition(None, st.get("group", ""))
     policy = condition.get("selection_policy") or "rules"
     decision = sel.compute(entrypoint, who, done, age=age, age_source=age_source, first_visit=first_visit,
-                           sequence=sequence, seq_index=seq_index, dim=dim)
+                           sequence=sequence, seq_index=seq_index, dim=dim, skipped=skipped)
     decision["selection_policy"] = policy
     before = now_iso()                                   # history_revision：representation 和 agent 的检索都截止到这一刻
     decision["history"]["before"] = before
@@ -1347,11 +1347,13 @@ def _prepare_next(meta: Dict[str, Any]) -> None:
     # 下一次地图是不是首访模式，看刚画完这条是从哪张地图来的（客户端在首访地图上建的每条 session 都带 routing），
     # 不看服务器开关：`?bank=0` 或研究模式的孩子，下一张地图也不是首访模式
     first_visit = bool(routing.get("first_visit") or routing.get("bank"))
+    # 孩子叉掉的题只在浏览器里：沿用刚画完这条 session 的决策里记的那份，预算出来的才和地图打开时报上来的对得上
+    skipped = list(((((meta.get("selection") or {}).get("decision") or {}).get("history") or {}).get("skipped_task_ids")) or [])
 
     def run():
         try:
             _decide(who, st, "map", age=age, age_source=routing.get("age_source", ""),
-                    first_visit=first_visit, allow_model=True)
+                    first_visit=first_visit, allow_model=True, skipped=skipped)
         except Exception:
             log.exception("precompute of the next decision failed")
 
@@ -1377,7 +1379,8 @@ def task_options(body: TaskOptions, request: Request):
     st = body.study.model_dump()
     # 地图加载路径：有预算好的就用它；没有就按规则当场算（模型臂记 not_precomputed），从不在这里等模型
     rec = _decide(who, st, body.entrypoint, age=body.age, age_source=body.age_source, first_visit=body.first_visit,
-                  sequence=body.sequence or None, seq_index=body.seq_index, dim=body.dim, allow_model=False)
+                  sequence=body.sequence or None, seq_index=body.seq_index, dim=body.dim, allow_model=False,
+                  skipped=[str(t)[:80] for t in body.skipped[:300]])
     match = sel.compare(rec, body.client_offered)
     # 客户端以为做完的和服务端记的不一样，也是要看的（离线没同步、认领窗口……）
     match["same_done"] = sorted(set(body.client_done)) == list(rec.get("history", {}).get("done_task_ids") or [])

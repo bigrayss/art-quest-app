@@ -24,16 +24,17 @@
   const LANG = (window.I18N || {}).lang || "zh";
   const T = s => (window.I18N ? window.I18N.t(s) : s);
   const dimName = d => (LANG === "en" && d && d.en) ? d.en : ((d || {}).zh || "");
-  // 「我的 → 这台设备 → 模型」那一行。key 过期是静默的（兜底给孩子模板），所以这里得说得出来；
+  // 「我的」页上「模型」那一行（在明面上，不在「这台设备」的折叠里）。key 过期是静默的（兜底给孩子模板），所以这里得说得出来；
   // 用平常话，不标色：正常 / 钥匙到期了 / 暂时连不上，后面跟「（10-13 起）」回答「坏了多久了」。
   function modelLine(cfg) {
     const llm = cfg.llm || {}, h = llm.health || {};
-    if (!cfg.claude_available || !llm.model) return T("{a} · {b}（本地）", { a: cfg.scorer, b: cfg.feedback });
+    const fill = (str, v) => T(str).replace(/\{(\w+)\}/g, (m, k) => (k in v ? v[k] : m));   // T() 只查表，不填空
+    if (!cfg.claude_available || !llm.model) return fill("{a} · {b}（本地）", { a: cfg.scorer, b: cfg.feedback });
     const word = { ok: "正常", key_expired: "钥匙到期了", unreachable: "暂时连不上" }[h.state] || "还没试过";
     let since = "";
     if (h.since && h.state !== "untested") {
       const d = new Date(h.since);
-      if (!isNaN(d)) since = T("（{d} 起）", { d: `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}` });
+      if (!isNaN(d)) since = fill("（{d} 起）", { d: `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}` });
     }
     return `${llm.model} · ${T(word)}${since}`;
   }
@@ -1058,6 +1059,9 @@
     if (name === "draw") { fitCanvas(); paintNib(); }
     // 地图藏着的时候 getBoundingClientRect 全是 0，小路要在它真的显示出来之后画
     if (name === "quest") { renderClassTasks(); paintMapPath(); }
+    else if (state.ctUndo || state.dailyUndo) {        // 离开任务页：「放回来」那一句不跟着留
+      state.ctUndo = state.dailyUndo = null; const u = document.querySelector("#quest-grid .ct-undo"); if (u) u.remove();
+    }
   }
   async function openTab(tab) {
     let view = TAB_VIEW[tab] || "quest";
@@ -1353,7 +1357,10 @@
   // 记录带版本号：导览换过一次（从一叠讲解页换成聚光灯），那些在旧版本上点过
   // 「看过了」的设备必须再看一次新的——否则改了等于没改。
   const TOUR_KEY = "artquest.tour/2";
-  const guideSeen = () => { try { return localStorage.getItem(TOUR_KEY) === "1"; } catch (e) { return true; } };
+  // 导览是彩点带着走的。研究组里彩点不出场（dialogue_mode none）就不自动放——不然每个被试进来都得先点「跳过」；
+  // 网址上 ?tour=0 也行。「我的 → 再看一次导览」照旧能手动看。
+  const tourOff = () => params.get("tour") === "0" || !!(state.study && (state.condition || {}).dialogue_mode === "none");
+  const guideSeen = () => { if (tourOff()) return true; try { return localStorage.getItem(TOUR_KEY) === "1"; } catch (e) { return true; } };
 
   // ---------- 门口 ----------
   // 第一次打开只问一件事：你叫什么。名字 + 四位暗号，画过的画就跟着人走，
@@ -2164,6 +2171,7 @@
     charcoal: { size: 2.2 }, ink: { size: 2.6 }, wash: { size: 5 }, oil: { size: 4 },
   };
   let tool = "pencil", color = "#222222", size = 4, opacity = 1, drawing = false, last = null, strokeCount = 0, curStroke = null;
+  let customBrush = null;      // 专业版正在用的自定义笔刷 {id, name, base, p}；tool 还是它的 base，所以按工具统计的东西都不用改
   // 每一步撤销是整张画布的 ImageData（1024×704×4 ≈ 2.9 MB）。40 步 + 40 步重做最多 230 MB，
   // iPad 上这么大的内存来回申请释放会带来 GC 停顿；20 步已经远超孩子实际会连撤的步数（2026-10-12）。
   const undoStack = [], redoStack = [], MAX_UNDO = 20;
@@ -2186,11 +2194,17 @@
   // 所以交卷的 toDataURL、取色、空白检查这些读 `canvas` 的地方一行都不用改。
   let pro = null, proLayer = "L1", proLayerN = 1, proOpN = 0, proDirty = null, proRaf = 0, proScale = 1;
   const DAILY_SIZE = [1024, 704], CANVAS_MIN = 256, CANVAS_MAX = 4096;
-  const CANVAS_PRESETS = [["1024x704", "标准 1024 × 704"], ["2048x1408", "高清 2048 × 1408"], ["1536x2048", "竖幅 1536 × 2048"],
-                          ["2048x2048", "方形 2048 × 2048"], ["2732x2048", "iPad 满屏 2732 × 2048"], ["custom", "自定义"]];
+  const CANVAS_PRESETS = [["1024x704", "标准"], ["2048x1408", "高清"], ["1536x2048", "竖幅"],
+                          ["2048x2048", "方形"], ["2732x2048", "iPad 满屏"], ["custom", "自定义"]];
   const lsGet = (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } };
   const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
-  const edition = () => lsGet("artquest.edition") === "pro" ? "pro" : "daily";
+  // 研究组或网址可以把版本锁住（condition.edition / ?edition=pro）：锁了就不看学生自己存的那个，「我的」里的开关也收起来。
+  // 存在浏览器里的选择忘了切、被别人切过，都不该让一整段写生画错版本。
+  const editionLock = () => {
+    const v = params.get("edition") || (state.condition || {}).edition || "";
+    return v === "pro" || v === "daily" ? v : "";
+  };
+  const edition = () => editionLock() || (lsGet("artquest.edition") === "pro" ? "pro" : "daily");
   function proCanvasSize() {
     const m = /^(\d+)x(\d+)$/.exec(lsGet("artquest.canvas") || "");
     if (!m) return DAILY_SIZE.slice();
@@ -2215,6 +2229,7 @@
       `<button data-tool="${t}" title="${TOOL_NAMES[t]}" aria-label="${TOOL_NAMES[t]}">${icon(t, 21)}</button>`).join("");
     bindTools();
     $("#btn-layers").classList.toggle("hidden", !on);
+    customBrush = null; $("#btn-brushes").classList.toggle("hidden", !on); $("#btn-brushes").classList.remove("active");
     $("#layers-panel").classList.add("hidden");
     if (on) proSyncLayers();
   }
@@ -2251,7 +2266,9 @@
     const s = curStroke;
     s.layer = proLayer; s.engine = Paint.ENGINE;
     s.seed = (Math.random() * 0x7fffffff) | 0;      // 纸纹从哪起、每根笔毛多长：记下来，重放用同一个
-    pro.beginStroke({ op: s.id, brush: s.tool, layer: s.layer, color: s.color, size: s.size, opacity: s.opacity, seed: s.seed });
+    // 自定义笔刷：改了哪几项跟着这一笔记下来，重放时引擎按同一份再算
+    if (customBrush && customBrush.base === s.tool) s.brush = { name: customBrush.name, base: customBrush.base, p: Object.assign({}, customBrush.p) };
+    pro.beginStroke({ op: s.id, brush: s.tool, layer: s.layer, color: s.color, size: s.size, opacity: s.opacity, seed: s.seed, custom: s.brush });
     proFeed(s.points[0]);
   }
   /** 当前图层能不能落笔。藏起来的图层画了也看不见，不如直接说。 */
@@ -2325,14 +2342,18 @@
     $("#lp-opacity").onchange = (e) => proOp("layer_props", { layer: proLayer, props: { opacity: clamp(+e.target.value, 0, 100) / 100 } });
     $("#lp-blend").onchange = (e) => proOp("layer_props", { layer: proLayer, props: { blend: e.target.value } });
   }
+  let syncEdition = () => {};
   /** 「我的」里的版本和画布大小。换了从下一张画开始算。 */
   function bindEdition() {
     // 「我的」里只留版本开关；画布在进任务之前选（askCanvas）
     const seg = $("#edition-seg");
     if (!seg) return;
-    const sync = () => seg.querySelectorAll("button").forEach(b => b.classList.toggle("active", b.dataset.edition === edition()));
-    seg.querySelectorAll("button").forEach(b => b.onclick = () => { lsSet("artquest.edition", b.dataset.edition); sync(); });
-    sync();
+    const sync = () => {
+      seg.querySelectorAll("button").forEach(b => b.classList.toggle("active", b.dataset.edition === edition()));
+      $("#edition-box").classList.toggle("locked", !!editionLock());     // 锁住的时候不摆一个点不动的开关
+    };
+    seg.querySelectorAll("button").forEach(b => b.onclick = () => { if (!editionLock()) lsSet("artquest.edition", b.dataset.edition); sync(); });
+    sync(); syncEdition = sync;
   }
 
   function resetCanvas() { ctx.globalAlpha = 1; ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, canvas.width, canvas.height); undoStack.length = redoStack.length = 0; visible = []; undoDoc.length = redoDoc.length = 0; }
@@ -2482,6 +2503,7 @@
       zoom: R(s.zoom, 3),
       // 专业版：画在哪一层、用哪个随机种子、哪一版引擎——按日志重放缺一不可
       ...(s.engine ? { layer: s.layer, seed: s.seed, engine: s.engine } : {}),
+      ...(s.brush ? { brush: s.brush } : {}),
       t0_ms: Math.round(s.t0), points: s.points });
     visible.push(id);
     // the same stroke also lands in the unified event timeline, cross-referenced by id
@@ -2852,7 +2874,7 @@
   function syncName() {
     const el = $("#dock-name"); if (!el) return;
     clearTimeout(nameTimer); el.classList.remove("flash");
-    el.textContent = handMode ? "移动" : (eyedrop ? "取色" : TOOL_NAMES[tool]);
+    el.textContent = handMode ? "移动" : (eyedrop ? "取色" : (customBrush ? customBrush.name : TOOL_NAMES[tool]));
   }
   function flashName(text) {
     const el = $("#dock-name"); if (!el) return;
@@ -2863,9 +2885,11 @@
     b.addEventListener("pointerdown", () => { if (!b.disabled) flashName(b.dataset.name); }));
 
   /** 把界面调到某个工具的状态。不记事件——记事件是点击那一步的事。 */
-  function applyTool(name) {
+  function applyTool(name, keepCustom) {
     tool = name;
-    document.querySelectorAll("#tools button").forEach(x => x.classList.toggle("active", x.dataset.tool === name));
+    if (!keepCustom) customBrush = null;          // 点了内置的笔，就不再是自定义那支
+    document.querySelectorAll("#tools button").forEach(x => x.classList.toggle("active", x.dataset.tool === name && !customBrush));
+    $("#btn-brushes").classList.toggle("active", !!customBrush);
     handMode = false; $("#btn-hand").classList.remove("active"); applyView();
     // 橡皮永远 100%、也没有颜色：浓淡那根滑块变灰、色块变成空心，别让孩子拖了半天没反应
     const erasing = tool === "eraser";
@@ -2882,7 +2906,86 @@
       applyTool(b.dataset.tool); logEvent(EV.BRUSH_CHANGE, { tool });
     });
   }
-  bindTools(); bindLayerPanel(); bindEdition();
+  // ---------- 我的笔刷（专业版）----------
+  // 一支自定义笔 = 从哪支内置笔改 + 改了哪几项。存在这台设备上（artquest.brushes，最多 12 支）；
+  // 用它画的每一笔都带着这份参数进日志，所以过程回放和服务器重放画出来的是同一支笔。
+  const BS_PARAMS = [["size", "粗细", ""], ["spacing", "笔触间距", ""], ["hard", "边缘软硬", ""], ["flow", "浓度", ""],
+                     ["pSize", "用力变粗", ""], ["pFlow", "用力变浓", ""], ["tilt", "侧锋变宽", "mask"], ["grainAmt", "纸纹深浅", "mask"],
+                     ["bristle", "飞白", ""], ["load", "含墨量", ""], ["wet", "洇开", "mask"],
+                     ["pickup", "带起底色", "paint"], ["relief", "颜料厚度", "paint"], ["smooth", "跟手程度", ""]];
+  const BS_BASES = ["pencil", "charcoal", "ink", "wash", "oil"], BS_GRAINS = [["fine", "细纹纸"], ["rough", "粗纹纸"], ["fiber", "宣纸"]], BS_MAX = 12;
+  const myBrushes = () => lsList("artquest.brushes").filter(b => b && b.id && BS_BASES.indexOf(b.base) >= 0).slice(0, BS_MAX);
+  let bsEd = null, bsRaf = 0;
+  const bsCopy = (b) => ({ id: b.id, name: b.name, base: b.base, p: Object.assign({}, b.p) });
+  const bsNew = () => ({ id: "b" + Date.now().toString(36), name: `${T("我的笔")} ${myBrushes().length + 1}`, base: BS_BASES.indexOf(tool) >= 0 ? tool : "pencil", p: {} });
+  const bsVal = (k) => bsEd.p[k] != null ? bsEd.p[k] : (Paint.BRUSHES[bsEd.base][k] != null ? Paint.BRUSHES[bsEd.base][k] : (k === "load" ? 1600 : 0));
+  /** 试笔：一条先轻后重再轻的波浪线，用的就是画画的那个引擎 */
+  function bsPreview() {
+    bsRaf = 0;
+    const cv = $("#bs-preview"), W = cv.width, H = cv.height, N = 56;
+    const doc = Paint.create({ width: W, height: H, background: "#ffffff" }); doc.noHistory = true;
+    doc.beginStroke({ op: "p1", custom: { base: bsEd.base, p: bsEd.p }, layer: "L1", color, size: clamp(size, 4, 12) * 1.5, opacity: 1, seed: 20261210 });
+    for (let i = 0; i <= N; i++) { const t = i / N;
+      doc.strokeTo(R(30 + (W - 60) * t, 1), R(H / 2 + H * 0.24 * Math.sin(t * Math.PI * 2), 1), R(0.12 + 0.88 * Math.sin(Math.PI * t), 3), null, null, i * 14); }
+    doc.endStroke();
+    const c2 = cv.getContext("2d"), img = c2.createImageData(W, H);
+    doc.composite({ x: 0, y: 0, w: W, h: H }, img.data); c2.putImageData(img, 0, 0);
+  }
+  const bsQueue = () => { if (!bsRaf) bsRaf = requestAnimationFrame(bsPreview); };
+  function bsRender() {
+    const list = myBrushes(), saved = list.some(b => b.id === bsEd.id), mode = Paint.BRUSHES[bsEd.base].mode;
+    $("#bs-list").innerHTML = list.map(b => `<button class="bs-chip${b.id === bsEd.id ? " on" : ""}" data-id="${b.id}" data-no-i18n>${escapeHtml(b.name)}</button>`).join("")
+      + `<button class="bs-chip new${saved ? "" : " on"}" data-id="">${icon("pencil", 14)}新建一支</button>`;
+    $("#bs-list").querySelectorAll("[data-id]").forEach(b => b.onclick = () => {
+      const hit = myBrushes().find(x => x.id === b.dataset.id);
+      bsEd = hit ? bsCopy(hit) : bsNew(); bsRender();
+    });
+    $("#bs-name").value = bsEd.name;
+    $("#bs-bases").innerHTML = BS_BASES.map(k => `<button class="bs-chip${k === bsEd.base ? " on" : ""}" data-base="${k}">${TOOL_NAMES[k]}</button>`).join("");
+    $("#bs-bases").querySelectorAll("[data-base]").forEach(b => b.onclick = () => { bsEd.name = $("#bs-name").value; bsEd.base = b.dataset.base; bsEd.p = {}; bsRender(); });
+    const rows = BS_PARAMS.filter(r => !r[2] || r[2] === mode).map(([k, name]) => {
+      const [lo, hi] = Paint.PARAMS[k], step = k === "load" ? 50 : 0.01;
+      return `<label class="bs-row"><span>${name}</span><input type="range" data-k="${k}" min="${lo}" max="${hi}" step="${step}" value="${bsVal(k)}"><output data-no-i18n>${R(bsVal(k), 2)}</output></label>`;
+    }).join("");
+    const g = bsEd.p.grain || Paint.BRUSHES[bsEd.base].grain || "fine";
+    $("#bs-params").innerHTML = (mode === "mask" ? `<p class="bs-cap">纸</p><div class="bs-chips" id="bs-grains">${BS_GRAINS.map(([k, n]) =>
+      `<button class="bs-chip${k === g ? " on" : ""}" data-grain="${k}">${n}</button>`).join("")}</div>` : "") + rows;
+    $("#bs-params").querySelectorAll("[data-grain]").forEach(b => b.onclick = () => { bsEd.name = $("#bs-name").value; bsEd.p.grain = b.dataset.grain; bsRender(); });
+    $("#bs-params").querySelectorAll("input[data-k]").forEach(inp => inp.oninput = () => {
+      bsEd.p[inp.dataset.k] = R(+inp.value, 3); inp.nextElementSibling.textContent = R(+inp.value, 2); bsQueue();
+    });
+    $("#bs-del").classList.toggle("hidden", !saved);
+    $("#bs-msg").classList.add("hidden");
+    bsQueue();
+  }
+  function openBrushStudio() {
+    if (!pro) return;
+    const list = myBrushes(), cur = customBrush && list.find(b => b.id === customBrush.id);
+    bsEd = cur ? bsCopy(cur) : (list.length ? bsCopy(list[0]) : bsNew());
+    bsRender(); $("#brush-modal").classList.remove("hidden");
+  }
+  function bindBrushStudio() {
+    $("#btn-brushes").onclick = openBrushStudio;
+    $("#bs-close").onclick = () => $("#brush-modal").classList.add("hidden");
+    $("#bs-use").onclick = () => {
+      bsEd.name = ($("#bs-name").value || "").trim().slice(0, 12) || T("我的笔");
+      const list = myBrushes(), i = list.findIndex(b => b.id === bsEd.id);
+      if (i < 0 && list.length >= BS_MAX) { const m = $("#bs-msg"); m.textContent = T("最多存 12 支，先删掉一支再新建。"); m.classList.remove("hidden"); return; }
+      if (i < 0) list.push(bsCopy(bsEd)); else list[i] = bsCopy(bsEd);
+      lsSet("artquest.brushes", JSON.stringify(list));
+      customBrush = bsCopy(bsEd);
+      applyTool(customBrush.base, true);
+      logEvent(EV.BRUSH_CHANGE, { tool, custom: customBrush.name });
+      $("#brush-modal").classList.add("hidden");
+    };
+    $("#bs-del").onclick = () => {
+      const list = myBrushes().filter(b => b.id !== bsEd.id);
+      lsSet("artquest.brushes", JSON.stringify(list));
+      if (customBrush && customBrush.id === bsEd.id) applyTool(tool);
+      bsEd = list.length ? bsCopy(list[0]) : bsNew(); bsRender();
+    };
+  }
+  bindTools(); bindLayerPanel(); bindEdition(); bindBrushStudio();
   // 壳把画存进相册之后回一句：成了就把钮变成「存好了」，没成说一句孩子看得懂的话，能再试
   window.addEventListener("artquest:saved", (e) => {
     const sv = $("#btn-save"); if (!sv) return;
@@ -3466,8 +3569,11 @@
     const bar = $("#studybar"); bar.classList.remove("hidden");
     const pid = savedPid() || "（尚未分配代号）";
     $("#study-info").textContent = `${state.study.study_id || "study"} · 被试 ${pid} · 条件 ${state.condition.ui}`;
-    $("#study-seq").textContent = (state.study.sequence || [])
-      .map((t, i) => `${i < state.seqIdx ? "✓" : i === state.seqIdx ? "▶" : "·"}${i + 1}`).join(" ");
+    // 序列短才一格一格列出来；没指定 tasks 时序列是整个任务库（一百多道），竖屏上能占掉四分之一屏——只报「第几 / 共几」
+    const seq = state.study.sequence || [];
+    $("#study-seq").textContent = seq.length > 12 ? `${Math.min(state.seqIdx + 1, seq.length)} / ${seq.length}`
+      : seq.map((t, i) => `${i < state.seqIdx ? "✓" : i === state.seqIdx ? "▶" : "·"}${i + 1}`).join(" ");
+    syncEdition();
   }
   $("#btn-study-exit").onclick = () => { setPid(""); location.href = location.pathname; };
   /** What the personalisation arm chose to tell this child about their own past.
@@ -3843,12 +3949,14 @@
   const selectionAuthority = () => (((state.cfg || {}).selection || {}).authority) || "client";
   const clientDone = () => [...new Set((state.allSessions || []).filter(r => r.status === "done").map(r => r.task_id || r.quest_id))].sort();
   const OFFER_KEY = "artquest.offer";
+  // 首访列表上叉掉的日常任务：不删，排到队尾（前面的都画完了它才回来）。只存在这台设备上，每次报给服务端按同一条规则排
+  const dailySkipped = () => lsList("artquest.daily.skipped").filter(x => typeof x === "string").slice(-300);
   const myIdentityKey = () => savedPid() ? `pid:${savedPid()}` : accountId() ? `acc:${accountId()}` : state.anonId ? `anon:${state.anonId}` : "";
   /** 离线时用的那份：最近一次服务端排位（只认同一个身份、同样的完成集合、同一个入口）。 */
   function cachedOffer(entrypoint) {
     try {
       const o = JSON.parse(localStorage.getItem(OFFER_KEY) || "null");
-      if (o && o.identity_key === myIdentityKey() && o.done_key === clientDone().join(",") && o.entrypoint === entrypoint && o.cards) return o;
+      if (o && o.identity_key === myIdentityKey() && o.done_key === clientDone().join(",") && (o.skip_key || "") === dailySkipped().join(",") && o.entrypoint === entrypoint && o.cards) return o;
     } catch (e) { /* 无所谓 */ }
     return null;
   }
@@ -3858,7 +3966,7 @@
     const body = Object.assign({
       participant: { anon_id: state.anonId, participant_id: savedPid(), account_id: accountId() },
       study: state.study ? { active: !!state.study.active, study_id: state.study.study_id, group: state.study.group || "" } : {},
-      client_done: clientDone(),
+      client_done: clientDone(), skipped: dailySkipped(),
       app_version: (state.cfg || {}).version || "",
     }, payload);
     const mine = ++shadowSeq;
@@ -3870,7 +3978,7 @@
                            client_offered: body.client_offered, authority: server ? "server" : "client" };
         if (server) {
           state.serverOffer = { entrypoint: body.entrypoint, decision_id: r.decision_id, offer_id: r.offer_id, cards: r.cards,
-                                identity_key: r.identity_key, done_key: (r.done_task_ids || []).join(","), at: Date.now() };
+                                identity_key: r.identity_key, done_key: (r.done_task_ids || []).join(","), skip_key: body.skipped.join(","), at: Date.now() };
           try { localStorage.setItem(OFFER_KEY, JSON.stringify(state.serverOffer)); } catch (e) { /* 无所谓 */ }
           // 服务端摆的和屏幕上的不一样（只有首访的五个待办位会不一样）：按服务端的重摆
           if (body.entrypoint === "map" && r.cards.rule === "bank_rotation" && (opts || {}).displayed &&
@@ -3942,6 +4050,9 @@
       // 每家族的题按库里的顺序排成几轮（含画过的，画过的直接进已完成）：这样画完 M9 的第一道，下一道补进来的是 M6 的，不是 M9 的第二道
       const perFam = Object.fromEntries(UNLOCK_ORDER.map(f => [f, tierForms(f)]));
       for (let round = 0; round < 5; round++) UNLOCK_ORDER.forEach(f => { const q = perFam[f][round]; if (q) sequence.push(taskCard(q, doneIds.has(q.id))); });
+      // 叉掉的排到队尾（和 selection.py 同一条）；画过的不算跳过
+      const sk = new Set(dailySkipped());
+      if (sk.size) sequence = sequence.filter(c => c.finished || !sk.has(c.key)).concat(sequence.filter(c => !c.finished && sk.has(c.key)));
     }
     const pendingCards = [], finishedCards = [];
     const seen = seenTasks();
@@ -4034,7 +4145,17 @@
         + (done && !shot ? `<span class="node-star">${icon("star", 14)}</span>` : "")
         + `</div><div class="qc-text"><h3>${nameHtml(c.title)}</h3>`
         + `<div class="node-sub">${c.locked ? (c.kind || "稍后开放") : (listMode ? (c.blurb || FAMILY_BLURB[fam] || "") : c.kind)}</div></div>`
-        + (listMode && !c.locked && !c.finished && !seen.has(c.key) ? `<span class="qc-new" data-no-i18n>NEW</span>` : "");
+        + (listMode && !c.locked && !c.finished && !seen.has(c.key) ? `<span class="qc-new" data-no-i18n>NEW</span>` : "")
+        // 右上角的叉：不想画的这一道跳过去，下一道补进来
+        + (listMode && !c.locked && !c.finished ? `<button class="ct-x" data-skip title="${T("跳过这道任务")}" aria-label="${T("跳过这道任务")}">${icon("close", 14)}</button>` : "");
+      const sx = el.querySelector("[data-skip]");
+      if (sx) { el.classList.add("can-skip"); sx.onclick = (e) => {
+        e.stopPropagation();
+        lsSet("artquest.daily.skipped", JSON.stringify(dailySkipped().filter(k => k !== c.key).concat(c.key)));
+        state.dailyUndo = { key: c.key, title: c.title };
+        if (state.mapPick === c.key) state.mapPick = null;
+        renderQuests();
+      }; }
       // 点一个地方 = 选中它：右边的任务卡跟着换，进去的那一步由卡上的「开始画」做
       if (!c.locked) el.onclick = () => {
         state.mapPick = c.key;
@@ -4048,6 +4169,14 @@
       if (listMode) (c.finished ? colDone : colTodo).appendChild(el);
       else grid.appendChild(el);
     });
+    if (listMode && state.dailyUndo && colTodo) {      // 刚叉掉的那一道：这一页上还能放回来
+      const u = state.dailyUndo;
+      colTodo.insertAdjacentHTML("beforeend", `<p class="ct-undo"><span data-no-i18n>${T("跳过了")}「${escapeHtml(T(u.title))}」</span><button class="linkbtn" id="daily-undo">${T("放回来")}</button></p>`);
+      $("#daily-undo").onclick = () => {
+        lsSet("artquest.daily.skipped", JSON.stringify(dailySkipped().filter(k => k !== u.key)));
+        state.dailyUndo = null; renderQuests();
+      };
+    }
     paintToday(nextCard, nDone, cards.length);
     renderClassTasks();      // 三段的段头、数字跟着地图一起更新（画完的日常任务要搬进「已完成」）
     paintMapPath();
@@ -4282,6 +4411,7 @@
     // 账号要在取任何「我的」数据之前问清楚：画廊、地图上的星都按它来筛
     await loadAccount();
     $("#backend-badge").textContent = modelLine(state.cfg);
+    $("#me-model").classList.toggle("ok", ((state.cfg.llm || {}).health || {}).state === "ok" && !!state.cfg.claude_available);
     // 设备上跑的是哪一版外壳。iPad 上「到底更新了没有」以前只能靠猜——
     // 这一行就是答案：和电脑上 `curl .../api/config` 里的 shell 对一下就知道。
     const sb = $("#shell-badge");
@@ -4352,12 +4482,16 @@
       const ed = edition(), [w, h] = proCanvasSize(), key = `${w}x${h}`;
       const custom = lsGet("artquest.canvas.custom") === "1" || !CANVAS_PRESETS.some(p => p[0] === key);
       seg.querySelectorAll("button").forEach(b => b.classList.toggle("active", b.dataset.edition === ed));
+      seg.parentElement.classList.toggle("locked", !!editionLock());
       $("#cv-pro").classList.toggle("hidden", ed !== "pro");
       $("#cv-daily").classList.toggle("hidden", ed === "pro");
       grid.innerHTML = CANVAS_PRESETS.map(([v, t]) => {
-        const [pw, ph] = v === "custom" ? [w, h] : v.split("x").map(Number), k = 34 / Math.max(pw, ph);
-        return `<button class="cv-tile${(v === "custom" ? custom : !custom && v === key) ? " on" : ""}" data-v="${v}">
-          <span class="cv-shape"><i style="width:${Math.max(8, Math.round(pw * k))}px;height:${Math.max(8, Math.round(ph * k))}px"></i></span><span>${t}</span></button>`;
+        // 每格一个样：上面一块同样大的地方放画布的形状（按比例），下面一行名字、一行尺寸
+        const [pw, ph] = v === "custom" ? [w, h] : v.split("x").map(Number), k = 46 / Math.max(pw, ph);
+        const on = v === "custom" ? custom : !custom && v === key;
+        return `<button class="cv-tile${on ? " on" : ""}" data-v="${v}" aria-pressed="${on}">
+          <span class="cv-shape"><i style="width:${Math.max(10, Math.round(pw * k))}px;height:${Math.max(10, Math.round(ph * k))}px"></i></span>
+          <b>${t}</b><small data-no-i18n>${v === "custom" && !custom ? "…" : `${pw} × ${ph}`}</small></button>`;
       }).join("");
       $("#cv-custom").classList.toggle("hidden", !custom);
       cw.value = w; ch.value = h;
@@ -4367,7 +4501,7 @@
         paint();
       });
     };
-    seg.querySelectorAll("button").forEach(b => b.onclick = () => { lsSet("artquest.edition", b.dataset.edition); paint(); });
+    seg.querySelectorAll("button").forEach(b => b.onclick = () => { if (!editionLock()) lsSet("artquest.edition", b.dataset.edition); paint(); });
     const custom = () => {
       const w = clamp(Math.round(+cw.value) || DAILY_SIZE[0], CANVAS_MIN, CANVAS_MAX), h = clamp(Math.round(+ch.value) || DAILY_SIZE[1], CANVAS_MIN, CANVAS_MAX);
       lsSet("artquest.canvas", `${w}x${h}`); paint();
@@ -4790,8 +4924,10 @@
     // 这一行是给研究员看的，不是给孩子看的：session id、事件条数、盘上的路径。
     // 和「我的」页那批把手同一个道理——实验模式下才露出来。
     const fm = $("#final-meta");
-    fm.classList.toggle("hidden", !state.study);
-    if (state.study) fm.textContent = `Session ${session.session_id} · 过程截图 ${session.snapshots.length} 张`
+    // 被试也看得见这一屏：不给看成长的组（growth_display none）连这一行也不摆，要看就在网址上加 ?debug=1
+    const showMeta = !!state.study && ((state.condition.growth_display || "full") !== "none" || params.get("debug") === "1");
+    fm.classList.toggle("hidden", !showMeta);
+    if (showMeta) fm.textContent = `Session ${session.session_id} · 过程截图 ${session.snapshots.length} 张`
       + ` · 事件 ${session.events.length} 条 · 数据目录 data/sessions/${session.session_id}/`;
     if (isClassTask(state.quest)) classMarkDone(state.quest.id);     // 课堂页上这道题标成「画过了」
     $("#btn-again").textContent = isClassTask(state.quest) && (state.classroom || {}).from !== "map" ? "回到课堂" : "再画一幅";
@@ -5263,6 +5399,10 @@
 
   function renderBadges(session) {
     const el = $("#badges"); if (!el) return;
+    // 不给看成长的组：徽章也是「你做到了什么」的反馈，整张卡不出现
+    const off = (state.condition.growth_display || "full") === "none";
+    $("#badges-card").classList.toggle("hidden", off);
+    if (off) { el.innerHTML = ""; return; }
     // A badge the condition makes unreachable is not shown as "not earned":
     // greying it out tells the child they missed something never on offer.
     const pool = badgePool();

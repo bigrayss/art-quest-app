@@ -96,6 +96,30 @@
                 smooth: 0.8, sim: 0.7, maxA: 1 },
   };
 
+  /* ---------- 自定义笔刷（2026-12-10）----------
+   * 一支自定义笔 = 从哪支内置笔改（base）+ 改了哪几项（p）。这份 {base, p} 跟着每一笔记进日志，重放时用同一个 brushFrom 再算一遍，
+   * 所以内置笔的像素一点没变（不用升 ENGINE）。每一项都夹在这张表的范围里：范围外的值不会让引擎除零或者慢到卡死。
+   * 橡皮不能改。mode（mask / paint）跟着 base，不能改。 */
+  const PARAMS = { size: [0.2, 6], spacing: [0.04, 0.6], hard: [0, 0.97], flow: [0.02, 1], pSize: [0, 1], pFlow: [0, 1],
+                   tilt: [0, 3], grainAmt: [0, 1], grainK: [0.5, 4], bristle: [0, 1], load: [200, 6000], wet: [0, 0.3],
+                   edge: [0, 0.8], smooth: [0.2, 1], maxA: [0.1, 1], pickup: [0, 1], relief: [0, 0.3] };
+  const GRAINS = ["fine", "rough", "fiber"];
+  function brushFrom(def) {
+    def = def || {};
+    const base = (BRUSHES[def.base] && !BRUSHES[def.base].erase) ? def.base : "pencil";
+    const b = Object.assign({}, BRUSHES[base]), p = def.p || {};
+    for (const k in PARAMS) {
+      if (p[k] == null) continue;
+      const v = +p[k];
+      if (v === v) b[k] = clamp(v, PARAMS[k][0], PARAMS[k][1]);
+    }
+    if (GRAINS.indexOf(p.grain) >= 0) b.grain = p.grain;
+    if (b.grainAmt && !b.grain) b.grain = "fine";
+    if (b.bristle && !b.load) b.load = 1600;
+    b.base = base;
+    return b;
+  }
+
   function parseColor(hex) {
     let h = String(hex || "#000").replace("#", "");
     if (h.length === 3) h = h.split("").map(c => c + c).join("");
@@ -254,9 +278,9 @@
   // =====================================================================
   //  一笔
   // =====================================================================
-  /** opts: { op, brush, layer, color, size, opacity, seed } */
+  /** opts: { op, brush, layer, color, size, opacity, seed, custom }——custom = {base, p}，有它就不看 brush */
   D.beginStroke = function (o) {
-    const b = BRUSHES[o.brush] || BRUSHES.pencil, layer = this.layer(o.layer) || this.layers[this.layers.length - 1];
+    const b = o.custom ? brushFrom(o.custom) : (BRUSHES[o.brush] || BRUSHES.pencil), layer = this.layer(o.layer) || this.layers[this.layers.length - 1];
     const r = rng(o.seed);
     const st = this.stroke = {
       op: o.op, b, layer, rgb: parseColor(o.color), size: +o.size || 8, opacity: clamp(+o.opacity || 1, 0, 1),
@@ -555,7 +579,7 @@
   D.apply = function (op) {
     switch (op.kind) {
       case "stroke": {
-        this.beginStroke({ op: op.id, brush: op.brush, layer: op.layer, color: op.color, size: op.size, opacity: op.opacity, seed: op.seed });
+        this.beginStroke({ op: op.id, brush: op.brush, layer: op.layer, color: op.color, size: op.size, opacity: op.opacity, seed: op.seed, custom: op.custom });
         (op.points || []).forEach(p => this.strokeTo(p[0], p[1], p[3] == null ? null : p[3], p[4] == null ? null : p[4], p[5] == null ? null : p[5], p[2]));
         return this.endStroke();
       }
@@ -587,5 +611,5 @@
     return (h >>> 0).toString(16).padStart(8, "0");
   }
 
-  return { ENGINE, BRUSHES, create, replay, checksum, grain, TILE };
+  return { ENGINE, BRUSHES, PARAMS, GRAINS, brushFrom, create, replay, checksum, grain, TILE };
 });
