@@ -113,6 +113,60 @@ api = APIRouter()
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 
+class GunzipRequest:
+    """请求体带 `Content-Encoding: gzip` 的先解开再往下交（2026-12-20）。
+
+    客户端把大的笔画日志和交画的请求体压了再传：一笔几千个采样点的日志是几百 KB 的 JSON，上行慢的网络上
+    交画前要等半分钟。解开之后下面看到的和没压过的一模一样。上限 64 MB（解压后），超了 413。
+    """
+    LIMIT = 64 * 1024 * 1024
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or dict(scope.get("headers") or []).get(b"content-encoding", b"").lower() != b"gzip":
+            return await self.app(scope, receive, send)
+        import zlib
+        chunks, more = [], True
+        while more:
+            msg = await receive()
+            if msg["type"] != "http.request":
+                return
+            chunks.append(msg.get("body", b""))
+            more = msg.get("more_body", False)
+        try:
+            z = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            raw = z.decompress(b"".join(chunks), self.LIMIT + 1)
+            if len(raw) > self.LIMIT or z.unconsumed_tail:
+                raise OverflowError
+        except OverflowError:
+            return await _plain(send, 413, "request body too large")
+        except zlib.error:
+            return await _plain(send, 400, "bad gzip body")
+        scope = dict(scope, headers=[(k, v) for k, v in scope["headers"] if k not in (b"content-encoding", b"content-length")]
+                     + [(b"content-length", str(len(raw)).encode())])
+        sent = False
+
+        async def replay():
+            nonlocal sent
+            if sent:
+                return await receive()          # 之后只会是 http.disconnect
+            sent = True
+            return {"type": "http.request", "body": raw, "more_body": False}
+        return await self.app(scope, replay, send)
+
+
+async def _plain(send, status: int, text: str) -> None:
+    body = json.dumps({"detail": text}).encode()
+    await send({"type": "http.response.start", "status": status,
+                "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+    await send({"type": "http.response.body", "body": body})
+
+
+app.add_middleware(GunzipRequest)
+
+
 @app.on_event("startup")
 def _start_llm_probe() -> None:
     """模型健康探测线程：启动时一次，之后每 LLM_PROBE_SEC 一次。没配 key 或间隔为 0 就不起。"""
@@ -133,7 +187,7 @@ def _start_llm_probe() -> None:
 
 app.add_middleware(CORSMiddleware, allow_origins=cfg.CORS_ORIGINS,
                    allow_methods=["GET", "POST", "OPTIONS"],
-                   allow_headers=["Authorization", "Content-Type"], max_age=600)
+                   allow_headers=["Authorization", "Content-Type", "Content-Encoding"], max_age=600)
 store = SessionStore()
 accounts = AccountStore()
 SESSIONS_DIR.mkdir(parents=True, exist_ok=True)

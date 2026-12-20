@@ -133,10 +133,22 @@
     return Promise.resolve(pendingN + outboxN);
   }
 
+  /** 大的请求体先 gzip 再传（2026-12-20）。一笔几千个采样点的笔画日志是几百 KB 的 JSON，压完只有十分之一；
+   *  上行慢的网络上（实测有 45 KB/s 的）交画前那次补传要等半分钟。浏览器不支持 CompressionStream 或者压的时候出错，就原样传。
+   *  → { body, headers }，服务器按 Content-Encoding: gzip 解（main.py 的 GunzipRequest）。 */
+  async function packed(text, headers) {
+    headers = Object.assign({ "Content-Type": "application/json" }, headers || {});
+    if (text.length < 8192 || typeof CompressionStream === "undefined") return { body: text, headers };
+    try {
+      const gz = await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"))).blob();
+      if (gz.size > 0 && gz.size < text.length) return { body: gz, headers: Object.assign(headers, { "Content-Encoding": "gzip" }) };
+    } catch (e) { /* 原样传 */ }
+    return { body: text, headers };
+  }
+
   async function post(sessionId, body) {
-    const res = await fetch(`${API}/sessions/${sessionId}/log`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    });
+    const req = await packed(JSON.stringify(body));
+    const res = await fetch(`${API}/sessions/${sessionId}/log`, { method: "POST", headers: req.headers, body: req.body });
     if (!res.ok) { const e = new Error("HTTP " + res.status); e.status = res.status; throw e; }
   }
 
@@ -323,6 +335,7 @@
       put({ sid, stream: "strokes", rec: Object.assign({ seq: ++seqs.strokes }, rec) }).then(notify);
     },
     flush,
+    packed,
     beacon,
     pending: count,
     // 离线创作要用的四件

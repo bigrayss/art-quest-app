@@ -56,6 +56,17 @@
     return r.json();
   };
 
+  /** 大请求体（交画带着整张图）压了再传，见 log.js 的 packed。 */
+  const apiPacked = async (path, obj) => {
+    const tok = savedToken(), extra = { "Accept-Language": LANG };
+    if (tok) extra.Authorization = `Bearer ${tok}`;
+    const text = JSON.stringify(obj);
+    const req = window.ArtLog && ArtLog.packed ? await ArtLog.packed(text, extra) : { body: text, headers: Object.assign({ "Content-Type": "application/json" }, extra) };
+    const r = await fetch(path, { method: "POST", headers: req.headers, body: req.body });
+    if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+    return r.json();
+  };
+
   const state = { cfg: null, quests: [], families: [], allSessions: [], rarity: null, quest: null, emotion: null, sessionId: null, phase: "before", feedback: null,
     startedAt: null, timers: [], before: null, color: "#f79433", buddyTick: 0,
     anonId: "", condition: {}, study: null, seqIdx: 0, lastActivity: 0, idle: false, timeUp: false, pendingFinal: null,
@@ -2466,9 +2477,21 @@
   };
   /** 一个采样点：`[x, y, dt, pressure, tiltX, tiltY]`，笔和手指再多两格 `twist, contact`。
    *  鼠标什么都测不了，停在六格，不为它多写两个 null。 */
-  function samplePoint(e, t0) {
+  /** iPad 的 Safari 会把同一批合并采样连着交两次（2026-12-20 真 Pencil 的数据里看到的：a b c d a b c d）。
+   *  照单全收的话笔尖每 16 毫秒往回跳一次再重走一遍——线看着断断续续，日志也大了一倍。
+   *  和上一批里一模一样的采样（位置、力度、倾角都相同）不要。每一笔开头清空。 */
+  let lastBatch = new Set();
+  const sampleKey = (ev) => `${ev.clientX}|${ev.clientY}|${ev.pressure}|${ev.tiltX}|${ev.tiltY}`;
+  function freshSamples(list) {
+    const keys = list.map(sampleKey), out = list.filter((ev, i) => !lastBatch.has(keys[i]));
+    lastBatch = new Set(keys);
+    return out;
+  }
+  function samplePoint(e, t0, lag) {
     const q = pos(e), pen = hasPen(e);
-    const pt = [R(q.x, 1), R(q.y, 1), Math.round(elapsed() - t0),
+    // 一笔里的时间只往前走（lag 给了才是这一笔中途的点；落笔那个点这时 curStroke 还是上一笔）
+    const prev = lag != null && curStroke && curStroke.points.length ? curStroke.points[curStroke.points.length - 1][2] : 0;
+    const pt = [R(q.x, 1), R(q.y, 1), Math.max(prev, Math.round(elapsed() - t0 - (lag || 0))),
             pen ? R(e.pressure, 3) : null,
             pen ? Math.round(e.tiltX || 0) : null,
             pen ? Math.round(e.tiltY || 0) : null];
@@ -2476,6 +2499,7 @@
     return pt;
   }
   function beginStroke(e) {
+    lastBatch = new Set();
     buddyQuiet(true);
     const t0 = elapsed();
     const id = "s" + String(++strokeCount).padStart(5, "0");
@@ -2624,11 +2648,13 @@
     if (!drawing) return;
     // coalesced events keep the full input rate of a pen (up to ~240 Hz)
     const evs = (e.getCoalescedEvents && e.getCoalescedEvents()) || [];
-    (evs.length ? evs : [e]).forEach(ev => {
-      if (pro) { if (curStroke) { const pt = samplePoint(ev, curStroke.t0); curStroke.points.push(pt); proFeed(pt); } return; }
+    freshSamples(evs.length ? evs : [e]).forEach(ev => {
+      // 合并事件里每个采样各有各的时间：按它比这次派发早了多少往回拨，不然一批四个点记成同一毫秒
+      const lag = clamp((e.timeStamp - ev.timeStamp) || 0, 0, 100);
+      if (pro) { if (curStroke) { const pt = samplePoint(ev, curStroke.t0, lag); curStroke.points.push(pt); proFeed(pt); } return; }
       const p = pos(ev); strokeStyle(p.p);
       ctx.beginPath(); ctx.moveTo(last.x, last.y); ctx.lineTo(p.x, p.y); ctx.stroke(); last = p;
-      if (curStroke) curStroke.points.push(samplePoint(ev, curStroke.t0));
+      if (curStroke) curStroke.points.push(samplePoint(ev, curStroke.t0, lag));
     });
     markActive();
   });
@@ -4780,12 +4806,13 @@
     if (state.phase === "after") return submitAfter();
     if (nothingDrawn()) return submitNote();
     if (!navigator.onLine) return submitOffline();
-    overlay("正在查看你的画…"); stopTimers();
+    overlay("正在保存笔画…"); stopTimers();
     logEvent(EV.TASK_SUBMIT, { phase: state.phase, strokes: visible.length });
     const image = canvas.toDataURL("image/png");
     try {
       const pending = await flushLog();
-      const r = await api(`${API}/sessions/${state.sessionId}/submit`, { method: "POST", body: JSON.stringify({ image, elapsed_ms: elapsed(), phase: "before", pending }) });
+      overlay("正在查看你的画…");
+      const r = await apiPacked(`${API}/sessions/${state.sessionId}/submit`, { image, elapsed_ms: elapsed(), phase: "before", pending });
       state.before = { image, scores: r.scores };
       state.cheerPending = true;    // 保存成功了：下一屏的精灵播一次 happy
       if (!r.feedback) {
@@ -4842,7 +4869,7 @@
     const image = canvas.toDataURL("image/png");
     try {
       const pending = await flushLog();
-      const r = await api(`${API}/sessions/${state.sessionId}/submit`, { method: "POST", body: JSON.stringify({ image, elapsed_ms: elapsed(), phase: "after", pending }) });
+      const r = await apiPacked(`${API}/sessions/${state.sessionId}/submit`, { image, elapsed_ms: elapsed(), phase: "after", pending });
       state.cheerPending = true;
       endSession(r.session, state.before.image, image, r.comparison);
     } catch (e) { alert("提交失败：" + e.message); startTimers(); }

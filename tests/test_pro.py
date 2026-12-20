@@ -445,7 +445,8 @@ class ProEdition(unittest.TestCase):
             c.dispatchEvent(new PointerEvent(type, { pointerId: 7, pointerType: 'pen', isPrimary: true, bubbles: true, cancelable: true,
               clientX: x, clientY: y2, pressure: p, tiltX: 20, tiltY: 10, buttons: type === 'pointerup' ? 0 : 1 })); };
           fire('pointerdown', 150, y, 0.2);
-          for (let i = 1; i <= 30; i++) { fire('pointermove', 150 + i * 25, y + (i % 2) * 3, 0.15 + 0.01 * (i % 20)); await new Promise(f => setTimeout(f, 4)); }
+          // iPad 的 Safari 会把同一批采样连着交两次：每个点发两遍，记下来的只能有一遍
+          for (let i = 1; i <= 30; i++) { for (let k = 0; k < 2; k++) fire('pointermove', 150 + i * 25, y + (i % 2) * 3, 0.15 + 0.01 * (i % 20)); await new Promise(f => setTimeout(f, 4)); }
           fire('pointerup', 900, y, 0);
         }"""
         before = self._ids()
@@ -477,6 +478,11 @@ class ProEdition(unittest.TestCase):
         self.assertEqual([s.get("pcurve") for s in strokes], [None, 1.0, None])
         self.assertEqual([s["pointer"] for s in strokes], ["pen", "pen", "mouse"])
         self.assertAlmostEqual(strokes[1]["points"][0][3], 0.2, places=3, msg="记下来的力度是原始读数，不是过了曲线的")
+        self.assertEqual(len(strokes[0]["points"]), 31, "重复交来的采样只记一遍（落笔 1 + 移动 30）")
+        xs = [p[0] for p in strokes[0]["points"]]
+        self.assertEqual(xs, sorted(xs), "笔尖没有往回跳")
+        ts = [p[2] for p in strokes[0]["points"]]
+        self.assertEqual(ts, sorted(ts))
         old = rc.replay_enabled
         rc.replay_enabled = lambda: True
         try:

@@ -49,6 +49,20 @@ class TheApiHasAVersion(unittest.TestCase):
         self.assertEqual(self.c.get(f"/api/sessions/{sid}").json()["session_id"], sid)
         self.assertEqual(self.c.get(f"/api/v1/sessions/{sid}").json()["session_id"], sid)
 
+    def test_a_gzipped_request_body_is_read_like_a_plain_one(self):
+        """客户端把大的日志和交画的请求体 gzip 了再传：服务器解开之后和没压过的一样；坏的包 400，不是 500。"""
+        import gzip
+        body = json.dumps({"participant_id": "", "anon_id": "gz-probe", "group": ""}).encode()
+        plain = self.c.post("/api/v1/study/assign", content=body, headers={"Content-Type": "application/json"})
+        packed = self.c.post("/api/v1/study/assign", content=gzip.compress(body),
+                             headers={"Content-Type": "application/json", "Content-Encoding": "gzip"})
+        self.assertEqual(plain.status_code, 200)
+        self.assertEqual(packed.status_code, 200, packed.text)
+        self.assertEqual(packed.json()["condition"], plain.json()["condition"])
+        bad = self.c.post("/api/v1/study/assign", content=b"not gzip at all",
+                          headers={"Content-Type": "application/json", "Content-Encoding": "gzip"})
+        self.assertEqual(bad.status_code, 400)
+
     def test_the_ios_shell_s_origin_passes_cors_preflight(self):
         """外壳从 artquest://app 发请求带着 Authorization，浏览器先问一句 OPTIONS。"""
         r = self.c.options("/api/v1/sessions", headers={
