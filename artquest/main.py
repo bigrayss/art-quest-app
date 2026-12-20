@@ -709,6 +709,15 @@ def classroom_class(code: str):
     return classroom.public(_class_or_404(code))
 
 
+@api.delete("/classroom/classes/{code}")
+def classroom_class_delete(code: str, request: Request):
+    """老师删自己的班。班级码作废、补充课件删掉；学生的画留着。"""
+    cls = _own_class(request, code)
+    if not classroom.delete_class(cls["code"]):
+        raise HTTPException(404, "这个班不在了")
+    return {"ok": True}
+
+
 @api.post("/classroom/classes/{code}/join")
 def classroom_join(code: str, body: ClassJoin, request: Request):
     _class_or_404(code)

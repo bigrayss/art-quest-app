@@ -125,6 +125,28 @@ class Classroom(unittest.TestCase):
         self.assertEqual(self.c.get(f"/api/classroom/classes/{code}/work", headers=other).status_code, 403)
         self.assertEqual(self.c.get(f"/api/classroom/classes/{code}/work", headers=ADMIN).status_code, 200)
 
+    def test_a_teacher_deletes_their_own_class_and_the_code_stops_working(self):
+        """老师能删自己的班：班级码作废、补充课件删掉；别的老师删不了；学生已经交的画还在。"""
+        from artquest import classroom as cr
+        t, cls = self._class()
+        code = cls["code"]
+        up = self.c.post(f"/api/classroom/classes/{code}/courseware", headers=t, params={"filename": "补充.pdf"}, content=PDF)
+        self.assertEqual(up.status_code, 201, up.text)
+        self.assertTrue((cr.FILES_DIR / code).exists())
+        other, _ = self._account("想删别人班的老师", "teacher")
+        s, _ = self._account("课堂学生删班")
+        self.assertEqual(self.c.delete(f"/api/classroom/classes/{code}", headers=other).status_code, 403)
+        self.assertEqual(self.c.delete(f"/api/classroom/classes/{code}", headers=s).status_code, 403)
+        self.assertEqual(self.c.delete(f"/api/classroom/classes/{code}").status_code, 401)
+        self.assertEqual(self.c.get(f"/api/classroom/classes/{code}").status_code, 200)
+
+        self.assertEqual(self.c.delete(f"/api/classroom/classes/{code}", headers=t).status_code, 200)
+        self.assertEqual(self.c.get(f"/api/classroom/classes/{code}").status_code, 404)
+        self.assertEqual(self.c.post(f"/api/classroom/classes/{code}/join", json={"anon_id": "d"}).status_code, 404)
+        self.assertNotIn(code, [c["code"] for c in self.c.get("/api/classroom/classes", headers=t).json()["classes"]])
+        self.assertFalse((cr.FILES_DIR / code).exists(), "补充课件跟着删")
+        self.assertEqual(self.c.delete(f"/api/classroom/classes/{code}", headers=t).status_code, 404)
+
     def test_a_teacher_uploads_courseware_and_the_class_can_open_it(self):
         t, cls = self._class(name="传课件的班")
         code = cls["code"]
@@ -688,6 +710,42 @@ class ClassroomInTheBrowser(unittest.TestCase):
         self.assertEqual(r.status_code, 201)
         self.assertEqual(r.json()["play_url"], "")
         self.assertEqual(c.get(r.json()["url"] + "?as=pdf").status_code, 404)
+
+    def test_a_teacher_deletes_a_class_from_the_page(self):
+        from playwright.sync_api import sync_playwright
+
+        c = TestClient(app)
+        reg = c.post("/api/accounts/register", json={"name": "页面上删班的老师", "pin": "2468", "role": "teacher", "teacher_code": "code-777"})
+        if reg.status_code == 409:
+            reg = c.post("/api/accounts/login", json={"name": "页面上删班的老师", "pin": "2468"})
+        t = {"Authorization": f"Bearer {reg.json()['token']}"}
+        keep = c.post("/api/classroom/classes", headers=t, json={"name": "留着的班"}).json()["code"]
+        gone = c.post("/api/classroom/classes", headers=t, json={"name": "要删的班"}).json()["code"]
+        errors, asked = [], []
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_context(viewport={"width": 1280, "height": 900}).new_page()
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.on("dialog", lambda d: (asked.append(d.message), d.accept()))
+            page.set_default_timeout(15000)
+            page.add_init_script("localStorage.setItem('artquest.token', %r); localStorage.setItem('artquest.tour/2','1')" % reg.json()["token"])
+            page.goto(self.base + "/teacher")
+            page.wait_for_selector("body.teacher")
+            page.click('.tab[data-tab="class"]')
+            page.click('[data-cltab="classes"]')
+            page.click(f'.cl-class[data-code="{gone}"]')
+            page.wait_for_selector(f'.cl-class.on[data-code="{gone}"]')
+            if SHOTS:
+                page.screenshot(path=SHOTS + "/class_delete.png", full_page=True)
+            page.click("#cl-del-class")
+            page.wait_for_selector(f'.cl-class[data-code="{gone}"]', state="detached")
+            self.assertTrue(page.is_visible(f'.cl-class[data-code="{keep}"]'))
+            self.assertEqual(len(asked), 1)
+            self.assertIn("要删的班", asked[0])
+            browser.close()
+        self.assertEqual(c.get(f"/api/classroom/classes/{gone}").status_code, 404)
+        self.assertEqual(c.get(f"/api/classroom/classes/{keep}").status_code, 200)
+        self.assertEqual(errors, [])
 
     def test_a_teacher_writes_a_lesson_on_the_page_and_the_class_code_opens_it(self):
         from playwright.sync_api import sync_playwright

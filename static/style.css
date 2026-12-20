@@ -2820,3 +2820,8 @@ body.brief-off #view-draw .brief { display:none; }
 .cl-steps b { font-size:.9375rem; }
 .cl-steps span { grid-column:2; font-size:.8125rem; line-height:1.5; color:var(--muted-2); }
 @media (max-width: 760px) { .cl-steps { grid-template-columns:1fr; } }
+
+/* 老师的班级页最底下：删掉这个班 */
+.cl-class-del { margin-top:18px; text-align:right; }
+.cl-class-del .linkbtn { color:var(--muted); font-size:.875rem; text-decoration:underline; background:none; border:0; box-shadow:none; }
+.cl-class-del .linkbtn:hover { color:var(--red-d, #c0392b); background:none; }

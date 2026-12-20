@@ -1944,7 +1944,8 @@
       <div class="cl-work">${w.length ? w.map(r => `<button class="cl-piece" data-sid="${r.session_id}" ${r.status === "done" ? "" : "disabled"}>
         ${r.image ? `<img src="${r.image}" alt="" loading="lazy">` : `<span class="cl-blank">还在画</span>`}
         <b data-no-i18n>${escapeHtml(r.student || "")}</b><span class="cl-dim">${kinds[r.task_kind] || ""}</span><span class="cl-dim" data-no-i18n>${escapeHtml(r.task_title || "")}</span></button>`).join("")
-        : `<p class="cl-dim">还没有人交。</p>`}</div></div>`}`;
+        : `<p class="cl-dim">还没有人交。</p>`}</div></div>
+      <div class="cl-class-del"><button class="linkbtn" id="cl-del-class">删除「<span data-no-i18n>${escapeHtml(cl.cls.name)}</span>」这个班</button></div>`}`;
     bindSteps(box);
     $("#cl-new").onclick = async () => {
       const name = $("#cl-name").value.trim(); if (!name) return;
@@ -1953,6 +1954,14 @@
     };
     $("#cl-name").onkeydown = (e) => { if (e.key === "Enter") $("#cl-new").click(); };
     if (!cl.cls) return;
+    $("#cl-del-class").onclick = async () => {
+      const n = w.length, name = cl.cls.name;
+      const msg = T("删除「{name}」？班级码会作废，这个班的补充课件一起删掉。").replace("{name}", name)
+        + (n ? T("学生交上来的 {n} 张画不会删，但不再列在这里。").replace("{n}", n) : "");
+      if (!window.confirm(msg)) return;
+      try { await api(`${API}/classroom/classes/${cl.cur}`, { method: "DELETE" }); cl.cur = ""; await openClass(); clToast(T("「{name}」删掉了。").replace("{name}", name)); }
+      catch (e) { clToast("没有删掉，请再试一次。"); }
+    };
     box.querySelectorAll("[data-code]").forEach(b => b.onclick = () => { cl.cur = b.dataset.code; openClass(); });
     box.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
       await api(`${API}/classroom/classes/${cl.cur}/courseware/${b.dataset.del}`, { method: "DELETE" }).catch(() => {}); openClass(); });

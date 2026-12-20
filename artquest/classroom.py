@@ -1202,6 +1202,31 @@ def add_upload(code: str, lesson_id: str, filename: str, data: bytes) -> Dict[st
     return upload_row(cls["code"], u)
 
 
+def delete_class(code: str) -> bool:
+    """删一个班：班级码作废，这个班的补充课件一起删。学生交上来的画不动——那是他们的作品，
+    每条 session 里还记着当时的班级码，只是这个班不在了、不再列在老师的班级页上。"""
+    with _LOCK:
+        cls = load(code)
+        if not cls:
+            return False
+        d = FILES_DIR / cls["code"]
+        if d.exists():
+            for f in d.iterdir():
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
+            try:
+                d.rmdir()
+            except OSError:
+                pass
+        try:
+            _path(cls["code"]).unlink()
+        except OSError:
+            return False
+    return True
+
+
 def upload_file(code: str, fid: str, as_pdf: bool = False) -> Optional[Dict[str, Any]]:
     cls = load(code)
     u = next((u for u in (cls or {}).get("uploads", []) if u["id"] == fid), None)
