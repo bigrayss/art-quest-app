@@ -279,16 +279,26 @@
   //  一笔
   // =====================================================================
   /** opts: { op, brush, layer, color, size, opacity, seed, custom, pcurve }——custom = {base, p}，有它就不看 brush。
-   *  pcurve（0–1）= 真笔的力度曲线：0 是原样（线性），1 是开方。Apple Pencil 平常画的力度只有 0.15–0.45，
+   *  pcurve（0–2）= 真笔的力度曲线：0 是原样（线性），1 是开方，2 是开方 + 0.4 就算满力度（见 curveP）。Apple Pencil 平常画的力度只有 0.15–0.45，
    *  而这些笔是按「正常力度 ≈ 0.6」调的——不过一道曲线，真笔画出来的线又细又淡。开方把 0.3 抬到 0.55。
    *  这个数跟着每一笔记进日志，重放用同一个；没有它（旧日志、鼠标、手指）就是 0，像素和以前一样，所以不用升 ENGINE。 */
-  const curveP = (p, k) => { p = clamp(+p || 0, 0, 1); return k > 0 ? p + (Math.sqrt(p) - p) * k : p; };
+  // 力度曲线 k：0 原样；0–1 从线性过渡到开方；1–2 再把「满力度」的门槛从 1 降到 0.4（开方照做）。
+  // 真 Pencil 的数据（2026-12-20）：开了开方之后人已经在使劲了，中位 0.45、九成在 0.7 以下，还是觉得「得非常用力」——
+  // 因为 0.45 开方才 0.67，离笔的满效果还远。k = 2 时 0.3 → 0.87、0.4 以上就是满的，轻轻带过（0.1）还有 0.5。
+  // k ≤ 1 的算法一个字没动：带着 pcurve 1 的旧日志重放出来还是原来的像素。
+  const curveP = (p, k) => {
+    p = clamp(+p || 0, 0, 1);
+    if (!(k > 0)) return p;
+    if (k <= 1) return p + (Math.sqrt(p) - p) * k;
+    const top = 1 - 0.6 * (k - 1);
+    return Math.sqrt(p >= top ? 1 : p / top);
+  };
   D.beginStroke = function (o) {
     const b = o.custom ? brushFrom(o.custom) : (BRUSHES[o.brush] || BRUSHES.pencil), layer = this.layer(o.layer) || this.layers[this.layers.length - 1];
     const r = rng(o.seed);
     const st = this.stroke = {
       op: o.op, b, layer, rgb: parseColor(o.color), size: +o.size || 8, opacity: clamp(+o.opacity || 1, 0, 1),
-      pc: clamp(+o.pcurve || 0, 0, 1),
+      pc: clamp(+o.pcurve || 0, 0, 2),
       seed: o.seed | 0, n: 0, dist: 0, carry: 0, sx: 0, sy: 0, lx: 0, ly: 0, lp: 0, lt: 0, ltilt: 0,
       dx: 1, dy: 0, speed: 0, simP: 0.5, bbox: null,
       g: b.grain ? grain(b.grain) : null,

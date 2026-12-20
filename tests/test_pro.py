@@ -437,7 +437,7 @@ class ProEdition(unittest.TestCase):
         按日志重放和屏幕逐像素一致；同样的力度，过了曲线的那一笔墨更多。鼠标画的没有这一项。"""
         from artquest import reconstruct as rc
         pen = """async ([y, curve]) => {
-          localStorage.setItem('artquest.pen_curve', String(curve));
+          localStorage.setItem('artquest.pen_curve2', String(curve));
           const c = document.querySelector('#canvas'), r = c.getBoundingClientRect();
           c.setPointerCapture = () => {}; c.releasePointerCapture = () => {};      // 造出来的指针没法被捕获，真笔可以
           const at = (cx, cy) => [r.left + cx * r.width / c.width, r.top + cy * r.height / c.height];
@@ -458,13 +458,16 @@ class ProEdition(unittest.TestCase):
             _, _, stroke = self._paint(page)
             page.click('#tools [data-tool="ink"]')
             page.evaluate(pen, [200, 0])          # 原样
-            page.evaluate(pen, [450, 1])          # 过曲线（默认）
-            stroke(200, 700, 300, 40)             # 鼠标
+            page.evaluate(pen, [450, 1])          # 开方
+            page.evaluate("localStorage.removeItem('artquest.pen_curve2')")
+            page.evaluate(pen.replace("localStorage.setItem('artquest.pen_curve2', String(curve));", ""), [620, 0])   # 没设过：默认那一档（2）
+            stroke(200, 800, 300, 40)             # 鼠标
             page.wait_for_timeout(300)
             ink = page.evaluate("""() => { const c = document.querySelector('#canvas'), x = c.getContext('2d');
               const dark = (y0, y1) => { const d = x.getImageData(0, y0, c.width, y1 - y0).data; let n = 0; for (let i = 0; i < d.length; i += 4) n += 255 - d[i]; return n; };
-              return [dark(120, 300), dark(370, 550)]; }""")
+              return [dark(120, 300), dark(370, 550), dark(552, 720)]; }""")
             self.assertGreater(ink[1], ink[0] * 1.4, "过了曲线，同样的力度墨更多")
+            self.assertGreater(ink[2], ink[1] * 1.15, "默认那一档比开方再省力")
             shot = page.evaluate("document.querySelector('#canvas').toDataURL('image/png')")
             page.evaluate("ArtLog.flush()")
             page.wait_for_timeout(1500)
@@ -475,8 +478,8 @@ class ProEdition(unittest.TestCase):
         from artquest.storage import session_strokes
         d = SESSIONS_DIR / sid
         strokes = session_strokes(d)
-        self.assertEqual([s.get("pcurve") for s in strokes], [None, 1.0, None])
-        self.assertEqual([s["pointer"] for s in strokes], ["pen", "pen", "mouse"])
+        self.assertEqual([s.get("pcurve") for s in strokes], [None, 1.0, 2.0, None])
+        self.assertEqual([s["pointer"] for s in strokes], ["pen", "pen", "pen", "mouse"])
         self.assertAlmostEqual(strokes[1]["points"][0][3], 0.2, places=3, msg="记下来的力度是原始读数，不是过了曲线的")
         self.assertEqual(len(strokes[0]["points"]), 31, "重复交来的采样只记一遍（落笔 1 + 移动 30）")
         xs = [p[0] for p in strokes[0]["points"]]

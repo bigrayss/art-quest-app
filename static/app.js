@@ -2226,7 +2226,8 @@
   };
   let tool = "pencil", color = "#222222", size = 4, opacity = 1, drawing = false, last = null, strokeCount = 0, curStroke = null;
   // 下笔轻重：真笔的力度过一道曲线再给引擎（0 = 原样，1 = 轻轻画也出墨）。记在这台设备上，默认 1。
-  const penCurve = () => { const v = lsGet("artquest.pen_curve"); return v == null || v === "" || isNaN(+v) ? 1 : clamp(Math.round(+v * 100) / 100, 0, 1); };
+  // 默认 2（2026-12-21 用户真机：开方那一档还是「得非常用力」）。换了个键存：老键里存的是 0–1 那把尺子上的数。
+  const penCurve = () => { const v = lsGet("artquest.pen_curve2"); return v == null || v === "" || isNaN(+v) ? 2 : clamp(Math.round(+v * 100) / 100, 0, 2); };
   let customBrush = null;      // 专业版正在用的自定义笔刷 {id, name, base, p}；tool 还是它的 base，所以按工具统计的东西都不用改
   // 每一步撤销是整张画布的 ImageData（1024×704×4 ≈ 2.9 MB）。40 步 + 40 步重做最多 230 MB，
   // iPad 上这么大的内存来回申请释放会带来 GC 停顿；20 步已经远超孩子实际会连撤的步数（2026-10-12）。
@@ -3076,7 +3077,7 @@
   }
   function bindBrushStudio() {
     $("#btn-brushes").onclick = openBrushStudio;
-    $("#bs-feel").oninput = (e) => lsSet("artquest.pen_curve", String(clamp(+e.target.value / 100, 0, 1)));   // 从下一笔起算
+    $("#bs-feel").oninput = (e) => lsSet("artquest.pen_curve2", String(clamp(+e.target.value / 100, 0, 2)));   // 从下一笔起算
     $("#bs-close").onclick = () => $("#brush-modal").classList.add("hidden");
     $("#bs-use").onclick = () => {
       bsEd.name = ($("#bs-name").value || "").trim().slice(0, 12) || T("我的笔");
