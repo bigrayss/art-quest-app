@@ -200,7 +200,7 @@ class ResearchDataLayer(unittest.TestCase):
         a = self.c.post("/api/study/assign", json={"participant_id": "P100", "anon_id": "anon-1"}).json()
         b = self.c.post("/api/study/assign", json={"participant_id": "P100", "anon_id": "anon-1"}).json()
         self.assertEqual(a["sequence"], b["sequence"])           # same code replays the same order
-        ids = {q["id"] for q in self.c.get("/api/quests").json()}
+        ids = {q["id"] for q in self.c.get("/api/quests").json() if not q.get("pinned")}   # 钉着的自由创作不进研究序列
         self.assertEqual(set(a["sequence"]), ids)                # a permutation, nothing dropped
         self.assertIn("ui", a["condition"])
 

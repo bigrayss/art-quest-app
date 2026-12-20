@@ -4176,12 +4176,17 @@
       else rest += 1;
     });
     const nextFam = rest ? "more" : null;
+    // 「自由创作」一直钉在第一位（2026-12-21 用户）：不占待办位、不进已完成、不参加轮换，画完还在原处可以再画。
+    // 不上报成「摆出来的题」（那份是轮换规则的记录），默认选中的仍是第一道待办。
+    const freeQ = state.bank ? state.quests.find(q => q.pinned) : null;
+    const freeCard = freeQ ? [{ key: freeQ.id, icon: freeQ.icon, color: freeQ.color, kind: freeQ.type, title: freeQ.title,
+                                locked: false, task: freeQ, blurb: freeQ.card || "", finished: false, pinned: true }] : [];
     const cards = seq
       ? seq.map(id => byId[id]).filter(Boolean).map((q, i) => ({
           key: q.id, icon: q.icon, color: q.color, kind: q.type, title: q.title,
           locked: i !== state.seqIdx, task: q }))
       : state.bank
-      ? pendingCards
+      ? freeCard.concat(pendingCards)
           // 后面还有没开的：摆一张锁卡，说「有」，不说还有多少
           .concat(nextFam ? [{ key: "locked:next", icon: "", color: "#cfcbc4", kind: "等待解锁", title: "更多任务", locked: true, family: "" }] : [])
           .concat(finishedCards)
@@ -4212,11 +4217,12 @@
     const listMode = !!state.bank && !seq;
     grid.classList.toggle("list", listMode);
     // 一列：待办在上；已完成折在下面（像游戏的任务栏），默认收着
-    let colTodo = null, colDone = null;
+    let colTodo = null, colDone = null, colPin = null;
     if (listMode) {
       colTodo = document.createElement("div"); colTodo.className = "map-col todo";
       colDone = document.createElement("details"); colDone.className = "map-col done";
       colDone.innerHTML = `<summary>已完成 · ${finishedCards.length}</summary>`;
+      if (freeCard.length) { colPin = document.createElement("div"); colPin.className = "map-col pin"; grid.appendChild(colPin); }
       grid.appendChild(colTodo);
       if (finishedCards.length) grid.appendChild(colDone);
     }
@@ -4227,7 +4233,7 @@
     cards.forEach((c, i) => {
       const fam = c.family || (c.task && c.task.family) || "";
       const done = !c.locked && (listMode ? !!c.finished : (c.task ? doneRows2.some(r => (r.task_id || r.quest_id) === c.task.id) : doneFam.has(fam)));
-      const isNext = pickable ? c === pickable : (!c.locked && !done && !nextMarked);
+      const isNext = pickable ? c === pickable : (!c.locked && !done && !nextMarked && !c.pinned);
       if (done) nDone++;
       if (isNext) nextMarked = true;
       const el = document.createElement("div");
@@ -4257,9 +4263,9 @@
         + (done && !shot ? `<span class="node-star">${icon("star", 14)}</span>` : "")
         + `</div><div class="qc-text"><h3>${nameHtml(c.title)}</h3>`
         + `<div class="node-sub">${c.locked ? (c.kind || "稍后开放") : (listMode ? (c.blurb || FAMILY_BLURB[fam] || "") : c.kind)}</div></div>`
-        + (listMode && !c.locked && !c.finished && !seen.has(c.key) ? `<span class="qc-new" data-no-i18n>NEW</span>` : "")
+        + (listMode && !c.locked && !c.finished && !c.pinned && !seen.has(c.key) ? `<span class="qc-new" data-no-i18n>NEW</span>` : "")
         // 右上角的叉：不想画的这一道跳过去，下一道补进来
-        + (listMode && !c.locked && !c.finished ? `<button class="ct-x" data-skip title="${T("跳过这道任务")}" aria-label="${T("跳过这道任务")}">${icon("close", 14)}</button>` : "");
+        + (listMode && !c.locked && !c.finished && !c.pinned ? `<button class="ct-x" data-skip title="${T("跳过这道任务")}" aria-label="${T("跳过这道任务")}">${icon("close", 14)}</button>` : "");
       const sx = el.querySelector("[data-skip]");
       if (sx) { el.classList.add("can-skip"); sx.onclick = (e) => {
         e.stopPropagation();
@@ -4278,7 +4284,7 @@
         paintToday(c, nDone, cards.length);
       };
       if (isNext) nextCard = c;
-      if (listMode) (c.finished ? colDone : colTodo).appendChild(el);
+      if (listMode) (c.pinned ? colPin : c.finished ? colDone : colTodo).appendChild(el);
       else grid.appendChild(el);
     });
     if (listMode && state.dailyUndo && colTodo) {      // 刚叉掉的那一道：这一页上还能放回来
@@ -4289,7 +4295,9 @@
         state.dailyUndo = null; renderQuests();
       };
     }
-    paintToday(nextCard, nDone, cards.length);
+    // 待办全画完了：右边那张卡落在自由创作上，不落到「随机选一个」
+    paintToday(nextCard || freeCard[0] || null, nDone, cards.length - freeCard.length);
+    if (!nextCard && freeCard.length) grid.querySelector(`.quest-card[data-key="${freeCard[0].key}"]`)?.classList.add("next");
     renderClassTasks();      // 三段的段头、数字跟着地图一起更新（画完的日常任务要搬进「已完成」）
     paintMapPath();
     // 上报：摆了哪几道（protocol 是整条序列；老地图是家族卡；首访是五个待办位，不含锁卡和已完成）。

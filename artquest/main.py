@@ -37,7 +37,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import classroom
 from .quests import (EMOTIONS, QUESTS, QUESTS_BY_ID, condition_snapshot,
-                     families as task_families)
+                     families as task_families, free_task)
 from .reconstruct import check_final, rebuild
 from .rubric import apply_contract, check_rating
 from .revision import attribute as attribute_revision
@@ -523,6 +523,7 @@ QUEST_FIELDS_APP = (
     "stimulus", "reference", "condition", "rubric", "focus_dims", "tiers", "legacy", "lang",
     # 首访任务库（2026-10-12）：年龄段路由、必要条件、按需提示、反思问题、选题卡摘要
     "bank", "band", "age_min", "age_max", "order", "requirements", "hints", "reflection", "card", "post_config",
+    "pinned",
 )
 
 
@@ -538,6 +539,9 @@ def quests(request: Request, full: int = 0):
     """
     lang = i18n.pick_lang(request)
     rows = [i18n.quest_for(q, lang) for q in QUESTS]
+    free = free_task()          # 钉在任务页第一位的「自由创作」：不在轮换里，单独带上
+    if free:
+        rows.append(i18n.quest_for(free, lang))
     return rows if full else [_slim(q) for q in rows]
 
 

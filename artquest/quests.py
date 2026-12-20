@@ -16,6 +16,7 @@ Open creation is still expressible — it is simply the permissive value of ever
 research field (`stimulus: none`, `time_limit_sec: null`, `allowed_tools: null`)
 — so `user effect` and `task effect` stay separable inside one table.
 """
+import copy
 import json
 import logging
 from typing import Any, Dict, List, Optional
@@ -169,6 +170,37 @@ _PLACEHOLDERS = _placeholder_ids()
 QUESTS: List[Dict[str, Any]] = load_quests()
 QUESTS_BY_ID: Dict[str, Dict[str, Any]] = {q["id"]: q for q in QUESTS}
 
+# 「自由创作」：任务页上一直钉在第一位的那一道（2026-12-21 用户）。没有题面要求，画完也不挪走、可以一直再画。
+# 它从开放创作的形状长出来（九维都看、没有印好的图形、不限工具），不进 QUESTS——不参加轮换、不进任务空间报告，
+# 只登记在 QUESTS_BY_ID 里（建局、画廊、导出都查得到），由 /quests 接口单独带给前端。
+FREE_TASK_ID = "FREE_1"
+_FREE_TEMPLATE = "M0_A1"
+
+
+def free_task() -> Optional[Dict[str, Any]]:
+    return QUESTS_BY_ID.get(FREE_TASK_ID)
+
+
+def _register_free() -> None:
+    base = QUESTS_BY_ID.get(_FREE_TEMPLATE)
+    if not base:
+        return
+    q = copy.deepcopy(base)
+    text = "想画什么就画什么，题材和画法都由你定。"
+    q.update({
+        "id": FREE_TASK_ID, "task_id": FREE_TASK_ID, "form_id": "free",
+        "family": "M0", "type": "自由创作", "title": "自由创作", "instruction": text, "prompt": text,
+        "hint": "", "card": "想画什么就画什么。", "anchor": False, "legacy": False, "tiers": [], "pinned": True,
+        "research_goal": "自由创作：没有题面要求，常驻任务页第一位",
+        "i18n_en": {"title": "Free drawing", "instruction": "Draw anything you like. The subject and the way you draw it are up to you.",
+                    "hint": "", "card": "Draw anything you like."},
+    })
+    q["condition"] = dict(q.get("condition") or {}, anchor=False)
+    QUESTS_BY_ID[FREE_TASK_ID] = q
+
+
+_register_free()
+
 
 def get_quest(task_id: str) -> Optional[Dict[str, Any]]:
     return QUESTS_BY_ID.get(task_id)
@@ -180,6 +212,7 @@ def reload_quests() -> List[Dict[str, Any]]:
     _PLACEHOLDERS = _placeholder_ids()
     QUESTS = load_quests()
     QUESTS_BY_ID = {q["id"]: q for q in QUESTS}
+    _register_free()
     return QUESTS
 
 
