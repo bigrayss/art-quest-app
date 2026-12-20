@@ -15,7 +15,7 @@ import logging
 import os
 import re
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .config import (LLM_API_KEY, LLM_API_KEYS, LLM_BACKEND, LLM_BASE_URL, LLM_EFFORT, LLM_EXTRA, LLM_MODEL, LLM_PROVIDER,
                      LLM_THINKING, LLM_TIMEOUT_SEC)
@@ -125,7 +125,43 @@ class LLMBadOutput(RuntimeError):
     """模型答了，但不是要的形状（比如要 JSON 给了散文）。"""
 
 
+# 发给模型的图最长边不超过这个数（2026-12-20）。专业版的大画布（2732×2048）成品 PNG 有 5 MB 多，
+# 一次评分要带着它调九次：实测每次 20–60 秒，标准画布（1024×704，一百多 KB）每次 1–2 秒。
+# 模型本来也会把大图缩小了再看，多传的像素只是慢。不超过上限的图**一个字节都不动**——
+# 日常版的画发出去的还是原来那份，以前的记录和以后的可比。0 = 不缩。
+IMAGE_MAX_SIDE = int(os.environ.get("ARTQUEST_LLM_IMAGE_MAX_SIDE", "1280"))
+
+
+def shrink_for_model(png: bytes, media_type: str = "image/png") -> Tuple[bytes, str]:
+    """图太大就缩到最长边 IMAGE_MAX_SIDE，转成 JPEG（白底、质量 90）；本来就不大的原样返回。缩不了也原样返回。"""
+    if IMAGE_MAX_SIDE <= 0:
+        return png, media_type
+    try:
+        import io
+
+        from PIL import Image
+        with Image.open(io.BytesIO(png)) as im:
+            if max(im.size) <= IMAGE_MAX_SIDE:
+                return png, media_type
+            im.load()
+            if im.mode in ("RGBA", "LA", "P"):
+                rgba = im.convert("RGBA")
+                flat = Image.new("RGB", rgba.size, "#ffffff")
+                flat.paste(rgba, mask=rgba.split()[3])
+                im2 = flat
+            else:
+                im2 = im.convert("RGB")
+            k = IMAGE_MAX_SIDE / max(im2.size)
+            im2 = im2.resize((max(1, round(im2.size[0] * k)), max(1, round(im2.size[1] * k))), Image.LANCZOS)
+            out = io.BytesIO()
+            im2.save(out, "JPEG", quality=90)
+            return out.getvalue(), "image/jpeg"
+    except Exception:
+        return png, media_type
+
+
 def image_block(png: bytes, media_type: str = "image/png") -> Dict[str, Any]:
+    png, media_type = shrink_for_model(png, media_type)
     return {
         "type": "image",
         "source": {"type": "base64", "media_type": media_type, "data": base64.standard_b64encode(png).decode("ascii")},

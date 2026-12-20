@@ -60,6 +60,10 @@ DEFAULT_CONDITION: Dict[str, Any] = {
     # 日常版 / 专业版锁在哪一套（2026-12-15，工作坊要全组用专业版写生）："" = 学生自己在「我的」里切；
     # daily / pro = 这一组锁死，「我的」里的开关收起来。网址上 ?edition=pro 是同一把锁。
     "edition": "",                 # "" | daily | pro
+    # 交画时要不要打分（2026-12-20）。on = 照常（模型或本地引擎，九个维度）；off = 这一组不打分，画和笔画照存。
+    # 为什么要有 off：模型打分是九次带图调用，交画的人要等它（实测一个人约一分钟，十个人同时交要排队）。
+    # 不给看评分、也不拿这套儿童量表做分析的组（比如成人写生工作坊）没必要让被试等这一分钟。
+    "scoring": "on",               # on | off
 }
 
 # A protocol says which *families* a child must cover, which parallel form they
@@ -119,6 +123,8 @@ def resolve_condition(overrides: Optional[Dict[str, Any]] = None, group: str = "
         if cond.get("ui") == "quiet":
             ov.pop("ui", None)
         cond.update(ov)
+    if cond.get("scoring") != "off":
+        cond["scoring"] = "on"
     if cond.get("edition") not in ("daily", "pro"):
         cond["edition"] = ""
     if cond.get("ui") == "full":        # 完整版已删（2026-10-12）：旧客户端 / 旧 study.json 送来的 full 一律按简单版

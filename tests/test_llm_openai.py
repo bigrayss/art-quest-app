@@ -92,6 +92,39 @@ class OpenAIRequestShape(unittest.TestCase):
         self.assertEqual(body["thinking"], {"type": "disabled"})
         self.assertNotIn("reasoning_effort", body)
 
+    def test_a_big_canvas_is_shrunk_for_the_model_and_a_standard_one_is_sent_byte_for_byte(self):
+        """专业版大画布的成品图有好几 MB，带着它调九次模型要等一分多钟：发之前缩到最长边 1280。
+        标准画布的图一个字节都不动（发出去的还是存盘的那份）。"""
+        import base64
+        import io
+
+        from PIL import Image, ImageDraw
+        _, llm = _reload_openai()
+
+        def png(w, h, mode="RGB"):
+            im = Image.new(mode, (w, h), "#ffffff" if mode == "RGB" else (0, 0, 0, 0))
+            ImageDraw.Draw(im).line([(10, 10), (w - 10, h - 10)], fill="#204080" if mode == "RGB" else (32, 64, 128, 255), width=9)
+            out = io.BytesIO()
+            im.save(out, "PNG")
+            return out.getvalue()
+
+        small = png(1024, 704)
+        blk = llm.image_block(small)
+        self.assertEqual(blk["source"]["media_type"], "image/png")
+        self.assertEqual(base64.standard_b64decode(blk["source"]["data"]), small)
+
+        for mode in ("RGB", "RGBA"):
+            big = png(2732, 2048, mode)
+            blk = llm.image_block(big)
+            self.assertEqual(blk["source"]["media_type"], "image/jpeg")
+            sent = Image.open(io.BytesIO(base64.standard_b64decode(blk["source"]["data"])))
+            self.assertEqual(sent.size, (1280, 960))
+            self.assertEqual(sent.getpixel((1270, 10))[:3], (255, 255, 255), "透明底要铺成白的，不是黑的")
+
+        self.assertEqual(llm.shrink_for_model(b"not an image"), (b"not an image", "image/png"))
+        with mock.patch.object(llm, "IMAGE_MAX_SIDE", 0):
+            self.assertEqual(llm.image_block(png(2000, 1500))["source"]["media_type"], "image/png")
+
     def test_think_tags_and_reasoning_content_never_reach_the_child(self):
         with mock.patch("httpx.post", lambda *a, **k: _Resp("<think>先想想</think>它有三只眼睛。")):
             self.assertEqual(self.llm.claude_text("s", [{"type": "text", "text": "q"}]), "它有三只眼睛。")

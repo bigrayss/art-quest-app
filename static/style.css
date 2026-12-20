@@ -2788,3 +2788,18 @@ body.offline .needs-net { display:none !important; }
 .studybar { flex-wrap:nowrap; white-space:nowrap; }
 .studybar #study-info, .studybar .seq { min-width:0; overflow:hidden; text-overflow:ellipsis; }
 .studybar .linkbtn { flex:0 0 auto; }
+
+/* 右栏收起来：画布拿走那块地方，「画好了」搬到 dock 上 */
+#btn-brief.active { background:var(--purple-l, #f1eafc); color:var(--purple-d, #6b46c1); }
+.dock .dock-done { flex:0 0 auto; height:44px; padding:0 18px; font-size:1rem; white-space:nowrap; }
+body.brief-off #view-draw .brief { display:none; }
+@media (min-width: 900px) and (min-height: 600px) {
+  body.brief-off .studio { grid-template-columns:46px minmax(0,1fr); }
+}
+@media (max-width: 899px), (max-height: 599px) {
+  /* 单列排的时候画布本来封顶在 46dvh（要给右栏留地方）。右栏没了，画布区吃掉剩下的全部高度：
+     这时能伸缩的只有画布区自己，高度由外面定、不由内容定，不会绕回「画布把框撑高」那个圈。上限由 fitCanvas 问 viewport。 */
+  body.brief-off .stage { flex:1 1 0; min-height:0; align-items:center; justify-content:center; }
+  body.brief-off .stage > .canvas-viewport { flex:0 1 auto; min-height:0; max-height:100%; }
+  body.brief-off #view-draw canvas { max-height:none; }
+}

@@ -1698,6 +1698,14 @@ def _score_and_save(sid: str, phase: str, png: bytes, elapsed_ms: int) -> Dict[s
     quest, intent = _quest_for_engines(meta), meta["intent"]
     store.save_phase_image(sid, phase, png)
     sha = _sha(png)
+    if (meta.get("condition") or {}).get("scoring") == "off":
+        # 这一组不打分（condition.scoring，冻在 session 上）：画已经存了，不调模型也不跑本地引擎。
+        # 形状和「评分失败」那条一样（dims 空），下游本来就接得住；backend 写明是 off，分析时和失败分得开。
+        store.add_server_event(sid, "SCORING_SKIPPED", elapsed_ms, {"reason": "condition", "phase": phase})
+        return {"file": f"{phase}.png", "elapsed_ms": elapsed_ms, "at": now_iso(),
+                "scores": {"backend": "off", "scale": [1, SCALE_MAX], "dims": {}, "summary": ""},
+                "sha256": sha, "n_strokes_server": int((store.load(sid).get("counts") or {}).get("strokes") or 0),
+                "calls": {}}
     err = None
     t0 = time.monotonic()
     with llm_mod.recording(store.call_sink(sid), purpose="score", stage=phase, prompt_version=PROMPT_VERSION,

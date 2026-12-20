@@ -169,6 +169,7 @@
     arrowLeft: '<path d="M19.6 12H5.8"/><path d="M11.2 6.4 5.6 12l5.6 5.6"/>',
     // 徽章用的一批
     drops: '<path d="M8.4 3.6c2.6 3 3.8 5 3.8 6.6a3.8 3.8 0 0 1-7.6 0c0-1.6 1.2-3.6 3.8-6.6Z"/><path d="M16.8 10.4c1.8 2.1 2.6 3.5 2.6 4.6a2.6 2.6 0 0 1-5.2 0c0-1.1.8-2.5 2.6-4.6Z"/>',
+    panel: '<rect x="3.4" y="4.6" width="17.2" height="14.8" rx="2.2"/><path d="M14.6 4.6v14.8"/>',
     sliders: '<path d="M3.6 8.6h16.8M3.6 15.4h16.8"/><circle cx="9" cy="8.6" r="2.7"/><circle cx="15.4" cy="15.4" r="2.7"/>',
     route: '<path d="M5.6 19.4c4.2-.6 3-6.6 6.8-7.4s3-6 7-6.6"/><circle cx="5.6" cy="19.4" r="2.1" fill="currentColor" stroke="none"/><circle cx="18.6" cy="5.4" r="2.1" fill="currentColor" stroke="none"/>',
     calendar: '<rect x="3.6" y="5.4" width="16.8" height="15" rx="3.2"/><path d="M3.6 10.4h16.8M8.4 3v4.6M15.6 3v4.6"/>',
@@ -1056,7 +1057,7 @@
     // 显示出来了，所以这里**同步**量——不能丢给 rAF：那样画布会在创作屏画出来
     // 之后再改一次尺寸，那一帧里落的笔坐标就是偏的。机器慢的时候这个窗口是真的
     // 能被撞上（满负载跑测试时抓到过一次，第一笔从 200 偏到了 172.5）。
-    if (name === "draw") { fitCanvas(); paintNib(); }
+    if (name === "draw") { setBrief(lsGet(BRIEF_KEY) === "1", false); fitCanvas(); paintNib(); }
     // 地图藏着的时候 getBoundingClientRect 全是 0，小路要在它真的显示出来之后画
     if (name === "quest") { renderClassTasks(); paintMapPath(); }
     else if (state.ctUndo || state.dailyUndo) {        // 离开任务页：「放回来」那一句不跟着留
@@ -2708,8 +2709,11 @@
     if (grid && stage && w > 0 && w < stage.clientWidth - 1) {
       const cols = getComputedStyle(studio).gridTemplateColumns.split(" ");
       // 专业版的竖幅画布很窄：中间那列跟着收到那么窄的话 dock 要折三四行。给它留个底，画布在列里居中。
-      const floor = pro ? Math.min(stage.clientWidth, 560) : 0;
-      const setCol = (cw) => { if (cols.length === 3) studio.style.gridTemplateColumns = `${cols[0]} ${Math.max(cw, floor)}px ${cols[2]}`; };
+      // 右栏收起来时 dock 上多一颗「画好了」，再给宽一点让它排成一行——折成三行反而把画布压矮了。
+      const briefOff = document.body.classList.contains("brief-off");
+      const floor = briefOff ? Math.min(stage.clientWidth, 940) : pro ? Math.min(stage.clientWidth, 560) : 0;
+      // 右栏收起来时只有两列（细条 | 画布）
+      const setCol = (cw) => { if (cols.length === 3 || cols.length === 2) studio.style.gridTemplateColumns = [cols[0], `${Math.max(cw, floor)}px`, ...cols.slice(2)].join(" "); };
       setCol(w);
       // 列收窄之后 dock 可能多折一行，把画布区压矮——画布还按刚才量的高度长着，就被框切掉了。
       // 所以收完再量：框比画布矮就按框重新封顶（画布变矮也就变窄，列再跟一次）。标准画布走不到这儿。
@@ -2721,6 +2725,23 @@
     }
     applyView();                                  // 框变了，平移的边界跟着变
   }
+  // 右栏（任务卡 / 参考图 / 彩点）能收起来，画布拿走那块地方。记在这台设备上；收起来时「画好了」在 dock 上。
+  const BRIEF_KEY = "artquest.brief_off";
+  function setBrief(off, remember) {
+    document.body.classList.toggle("brief-off", off);
+    const b = $("#btn-brief"), t = off ? "展开右栏" : "收起右栏";
+    b.classList.toggle("active", off); b.title = T(t); b.setAttribute("aria-label", T(t)); b.setAttribute("aria-pressed", String(off));
+    $("#btn-submit-dock").classList.toggle("hidden", !off);
+    if (remember) lsSet(BRIEF_KEY, off ? "1" : "0");
+    if (drawViewOpen()) fitCanvas();      // fitCanvas 末尾会按新框重新夹一次平移
+  }
+  $("#btn-brief").onclick = () => setBrief(!document.body.classList.contains("brief-off"), true);
+  $("#btn-submit-dock").onclick = () => {
+    // 收尾那几步（空画布的提示、修改阶段的按钮）都在右栏里：交的时候把它放回来再点
+    const sub = $("#btn-submit");
+    setBrief(false, false);
+    sub.click();
+  };
   let fitPending = false;
   const scheduleFit = () => {
     if (fitPending) return;

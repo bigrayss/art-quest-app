@@ -296,7 +296,7 @@ class ProEdition(unittest.TestCase):
         from artquest import study as study_mod
         shots = os.environ.get("ARTQUEST_SHOTS")
         gm = {"ui": "simple", "feedback_source": "none", "dialogue_mode": "none",
-              "growth_display": "none", "gallery_display": "none", "edition": "pro"}
+              "growth_display": "none", "gallery_display": "none", "edition": "pro", "scoring": "off"}
         self.assertEqual(study_mod.resolve_condition(group="none-such")["edition"], "")
         study_mod.save_study({"groups": {"gm": gm, "bad": {"edition": "huge"}}})
         before = self._ids()
@@ -341,11 +341,30 @@ class ProEdition(unittest.TestCase):
                 self.assertEqual(got, [1536, 2048, True])
                 self.assertEqual(page.evaluate("localStorage.getItem('artquest.edition')"), "daily", "锁不改学生自己存的那个")
                 _, _, stroke = tb.ZoomKeepsStrokesInCanvasSpace._canvas_tools(page)
-                for i in range(6):
+                for i in range(3):
                     stroke(200 + i * 150, 400 + (i % 2) * 300, 160, 120)
+                # 右栏收起来：画布长高，四条边都在框里、框在屏幕里；「画好了」搬到 dock 上
+                box = "() => { const c = document.querySelector('#canvas').getBoundingClientRect(), v = document.querySelector('#viewport').getBoundingClientRect(), d = document.querySelector('.dock').getBoundingClientRect(); return [c.left, c.top, c.right, c.bottom, v.left, v.top, v.right, v.bottom, d.top, d.bottom, innerWidth, innerHeight] }"
+                h0 = page.evaluate(box)
+                if shots:
+                    page.screenshot(path=shots + "/gm_draw_open.png")
+                page.click("#btn-brief")
+                page.wait_for_timeout(400)
+                h1 = page.evaluate(box)
+                if shots:
+                    page.screenshot(path=shots + "/gm_draw_closed.png")
+                self.assertTrue(page.is_hidden("#view-draw .brief"))
+                self.assertGreater(h1[3] - h1[1], (h0[3] - h0[1]) * 1.2, "竖屏上收起右栏画布应该明显变大")
+                for i in range(4):
+                    self.assertAlmostEqual(h1[i], h1[i + 4], delta=1.5, msg="画布的边要贴着框，不能被切")
+                self.assertLessEqual(h1[7], h1[8] + 1, "画布不压到 dock 上")
+                self.assertLessEqual(h1[9], h1[11] + 1, "dock 还在屏幕里")
+                for i in range(3):
+                    stroke(300 + i * 150, 1200 + (i % 2) * 300, 160, 120)
+                self.assertTrue(page.is_visible("#btn-submit-dock"))
                 page.evaluate("ArtLog.flush()")
                 page.wait_for_timeout(1200)
-                page.click("#btn-submit")
+                page.click("#btn-submit-dock")
                 for sel in ("#btn-skip-revise", "#btn-survey-skip"):
                     try:
                         page.wait_for_selector(sel + ":visible", timeout=4000)
@@ -367,8 +386,50 @@ class ProEdition(unittest.TestCase):
             meta = metas[0]
             self.assertEqual((meta.get("condition") or {}).get("edition"), "pro")
             self.assertEqual((meta.get("canvas") or {}).get("edition"), "pro")
+            # 这一组不打分：画照存，没有一次评分调用，记录里写明是 off（不是失败）
+            self.assertEqual(meta["before"]["scores"]["backend"], "off")
+            self.assertEqual(meta["before"]["scores"]["dims"], {})
+            self.assertEqual([c for c in (meta.get("calls") or []) if c.get("purpose") == "score"], [])
+            self.assertLessEqual(set(meta["qc"]["failed"]), {"duration_plausible"})     # 测试里只画了十几秒
         finally:
             study_mod.save_study({"groups": {}})
+
+    def test_the_side_panel_folds_away_in_landscape_too(self):
+        """横屏：收起右栏后只剩细条和画布两列，画布不被切、dock 在屏幕里；再点一下右栏回来；刷新后还记得。"""
+        import os
+        shots = os.environ.get("ARTQUEST_SHOTS")
+        box = ("() => { const c = document.querySelector('#canvas').getBoundingClientRect(), v = document.querySelector('#viewport').getBoundingClientRect(),"
+               " d = document.querySelector('.dock').getBoundingClientRect(); return [c.left, c.top, c.right, c.bottom, v.left, v.top, v.right, v.bottom, d.top, d.bottom, innerWidth, innerHeight] }")
+        for size, view in (("1536x2048", (1194, 834)), ("2732x2048", (1194, 750))):
+            with self.subTest(canvas=size), sync_playwright() as pw:
+                browser = pw.chromium.launch(channel="chrome")
+                page = browser.new_page(viewport={"width": view[0], "height": view[1]})
+                errors = []
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                self._paint(page, size)
+                a = page.evaluate(box)
+                page.click("#btn-brief")
+                page.wait_for_timeout(400)
+                b = page.evaluate(box)
+                if shots:
+                    page.screenshot(path=f"{shots}/brief_off_{size}.png")
+                self.assertTrue(page.is_hidden("#view-draw .brief"))
+                self.assertTrue(page.is_visible("#btn-submit-dock"))
+                self.assertGreaterEqual(b[2] - b[0], a[2] - a[0] - 1, "收起右栏画布不该变小")
+                for i in range(4):
+                    self.assertAlmostEqual(b[i], b[i + 4], delta=1.5, msg="画布的边要贴着框，不能被切")
+                self.assertLessEqual(b[7], b[8] + 1)
+                self.assertLessEqual(b[9], b[11] + 1, "dock 还在屏幕里")
+                self.assertEqual(page.evaluate("localStorage.getItem('artquest.brief_off')"), "1")
+                page.click("#btn-brief")
+                page.wait_for_timeout(300)
+                self.assertTrue(page.is_visible("#view-draw .brief"))
+                self.assertTrue(page.is_hidden("#btn-submit-dock"))
+                c = page.evaluate(box)
+                for i in range(4):
+                    self.assertAlmostEqual(c[i], a[i], delta=1.5, msg="展开后回到原样")
+                self.assertEqual(errors, [])
+                browser.close()
 
     def test_the_daily_edition_is_untouched(self):
         with sync_playwright() as pw:

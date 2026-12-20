@@ -419,6 +419,8 @@ window.ARTQUEST_LANG_EN = {
   "看看{a}怎么说": "See what {a} says",
   "{a}，帮帮我": "{a}, help me",
   "画好了": "Done",
+  "收起右栏": "Hide side panel",
+  "展开右栏": "Show side panel",
   "改好了": "Done",
   "更多颜色": "More colors",
   "从画面中取色": "Pick a color from your drawing",
