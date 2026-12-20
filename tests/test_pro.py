@@ -524,6 +524,35 @@ class ProEdition(unittest.TestCase):
             self.assertEqual(errors, [])
             browser.close()
 
+    def test_a_submit_cut_off_mid_upload_is_sent_again_without_asking(self):
+        """交画时连接断了一下（真机上第一次上传常被掐）：自己再传，不弹「提交失败」；
+        第一次其实交成了、只是回信丢了的那种，重传碰到 409，把结果取回来接着走。"""
+        for lose in ("request", "response"):
+            with self.subTest(lose=lose), sync_playwright() as pw:
+                browser = pw.chromium.launch(channel="chrome")
+                page = browser.new_page(viewport={"width": 1366, "height": 900})
+                errors, dialogs, seen = [], [], []
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                page.on("dialog", lambda d: (dialogs.append(d.message), d.accept()))
+                _, _, stroke = self._paint(page)
+                for i in range(5):
+                    stroke(200 + i * 120, 300 + (i % 2) * 200, 200, 90)
+
+                def cut(route):
+                    seen.append(1)
+                    if len(seen) > 1:
+                        return route.continue_()
+                    if lose == "response":
+                        route.fetch()             # 服务器收到了、也处理了，回信没到
+                    route.abort("connectionreset")
+                page.route("**/submit", cut)
+                page.click("#btn-submit")
+                page.wait_for_selector("#view-result:not(.hidden), #view-final:not(.hidden)", timeout=30000)
+                self.assertEqual(dialogs, [], "不该弹提交失败")
+                self.assertEqual(len(seen), 2)
+                self.assertEqual(errors, [])
+                browser.close()
+
     def test_the_daily_edition_is_untouched(self):
         with sync_playwright() as pw:
             browser = pw.chromium.launch(channel="chrome")

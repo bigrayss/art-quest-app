@@ -67,6 +67,27 @@
     return r.json();
   };
 
+  /** 交画：连接中途断了就自己再传，最多三次（2026-12-20）。
+   *  真机上看到的是第一次上传传到一半连接被掐（跨境的慢线路上尤其常见），紧接着再点一次就成——那就别让人自己点。
+   *  只在**连接层**出错时重试（fetch 抛 TypeError）；服务器明确拒绝的（4xx/5xx）照旧报出来。
+   *  重试时碰到 409 说明上一次其实交成了、只是回信丢了：把结果从服务器取回来，当作这次的回信。 */
+  async function submitImage(phase, payload) {
+    const url = `${API}/sessions/${state.sessionId}/submit`;
+    for (let i = 0; ; i++) {
+      try { return await apiPacked(url, Object.assign({ phase }, payload)); }
+      catch (e) {
+        if (i > 0 && /^409 /.test(e.message || "")) {
+          const s = await api(`${API}/sessions/${state.sessionId}`);
+          const rec = phase === "after" ? s.after : s.before;
+          if (rec) return { phase, scores: rec.scores, feedback: phase === "before" && s.feedback && s.feedback.text ? s.feedback : null, comparison: s.comparison || null, session: s };
+        }
+        if (!(e instanceof TypeError) || i >= 2) throw e;
+        overlay("网络断了一下，正在重新上传…");
+        await new Promise(f => setTimeout(f, 1200 * (i + 1)));
+      }
+    }
+  }
+
   const state = { cfg: null, quests: [], families: [], allSessions: [], rarity: null, quest: null, emotion: null, sessionId: null, phase: "before", feedback: null,
     startedAt: null, timers: [], before: null, color: "#f79433", buddyTick: 0,
     anonId: "", condition: {}, study: null, seqIdx: 0, lastActivity: 0, idle: false, timeUp: false, pendingFinal: null,
@@ -4812,7 +4833,7 @@
     try {
       const pending = await flushLog();
       overlay("正在查看你的画…");
-      const r = await apiPacked(`${API}/sessions/${state.sessionId}/submit`, { image, elapsed_ms: elapsed(), phase: "before", pending });
+      const r = await submitImage("before", { image, elapsed_ms: elapsed(), pending });
       state.before = { image, scores: r.scores };
       state.cheerPending = true;    // 保存成功了：下一屏的精灵播一次 happy
       if (!r.feedback) {
@@ -4869,7 +4890,7 @@
     const image = canvas.toDataURL("image/png");
     try {
       const pending = await flushLog();
-      const r = await apiPacked(`${API}/sessions/${state.sessionId}/submit`, { image, elapsed_ms: elapsed(), phase: "after", pending });
+      const r = await submitImage("after", { image, elapsed_ms: elapsed(), pending });
       state.cheerPending = true;
       endSession(r.session, state.before.image, image, r.comparison);
     } catch (e) { alert("提交失败：" + e.message); startTimers(); }

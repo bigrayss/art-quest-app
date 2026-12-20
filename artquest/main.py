@@ -132,7 +132,8 @@ class GunzipRequest:
         while more:
             msg = await receive()
             if msg["type"] != "http.request":
-                return
+                # 传到一半对面断了：人已经不在，回一个 400 只是让这条请求有个了结（不然外层中间件会报「没有回应」）
+                return await _plain(send, 400, "client disconnected")
             chunks.append(msg.get("body", b""))
             more = msg.get("more_body", False)
         try:

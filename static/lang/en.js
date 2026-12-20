@@ -462,6 +462,7 @@ window.ARTQUEST_LANG_EN = {
   "正在完成提交…": "Completing your submission…",
   "正在查看你的画…": "Looking at your drawing…",
   "正在保存笔画…": "Saving your strokes…",
+  "网络断了一下，正在重新上传…": "Connection dropped — uploading again…",
   "正在查看修改内容…": "Looking at your changes…",
   "画布上还没有内容，仍要提交吗？": "The canvas is empty. Submit it anyway?",
   "提交失败：{a}": "Submission failed: {a}",
