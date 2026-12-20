@@ -431,6 +431,93 @@ class ProEdition(unittest.TestCase):
                 self.assertEqual(errors, [])
                 browser.close()
 
+    @unittest.skipUnless(shutil.which("node"), "重放要 Node")
+    def test_a_real_pen_goes_through_the_pressure_curve_and_replays_pixel_for_pixel(self):
+        """真笔的力度过一道曲线再给引擎（轻轻画也出墨）：曲线跟着每一笔记进日志，points 里还是原始读数；
+        按日志重放和屏幕逐像素一致；同样的力度，过了曲线的那一笔墨更多。鼠标画的没有这一项。"""
+        from artquest import reconstruct as rc
+        pen = """async ([y, curve]) => {
+          localStorage.setItem('artquest.pen_curve', String(curve));
+          const c = document.querySelector('#canvas'), r = c.getBoundingClientRect();
+          c.setPointerCapture = () => {}; c.releasePointerCapture = () => {};      // 造出来的指针没法被捕获，真笔可以
+          const at = (cx, cy) => [r.left + cx * r.width / c.width, r.top + cy * r.height / c.height];
+          const fire = (type, cx, cy, p) => { const [x, y2] = at(cx, cy);
+            c.dispatchEvent(new PointerEvent(type, { pointerId: 7, pointerType: 'pen', isPrimary: true, bubbles: true, cancelable: true,
+              clientX: x, clientY: y2, pressure: p, tiltX: 20, tiltY: 10, buttons: type === 'pointerup' ? 0 : 1 })); };
+          fire('pointerdown', 150, y, 0.2);
+          for (let i = 1; i <= 30; i++) { fire('pointermove', 150 + i * 25, y + (i % 2) * 3, 0.15 + 0.01 * (i % 20)); await new Promise(f => setTimeout(f, 4)); }
+          fire('pointerup', 900, y, 0);
+        }"""
+        before = self._ids()
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(viewport={"width": 1366, "height": 900})
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            _, _, stroke = self._paint(page)
+            page.click('#tools [data-tool="ink"]')
+            page.evaluate(pen, [200, 0])          # 原样
+            page.evaluate(pen, [450, 1])          # 过曲线（默认）
+            stroke(200, 700, 300, 40)             # 鼠标
+            page.wait_for_timeout(300)
+            ink = page.evaluate("""() => { const c = document.querySelector('#canvas'), x = c.getContext('2d');
+              const dark = (y0, y1) => { const d = x.getImageData(0, y0, c.width, y1 - y0).data; let n = 0; for (let i = 0; i < d.length; i += 4) n += 255 - d[i]; return n; };
+              return [dark(120, 300), dark(370, 550)]; }""")
+            self.assertGreater(ink[1], ink[0] * 1.4, "过了曲线，同样的力度墨更多")
+            shot = page.evaluate("document.querySelector('#canvas').toDataURL('image/png')")
+            page.evaluate("ArtLog.flush()")
+            page.wait_for_timeout(1500)
+            self.assertEqual(errors, [])
+            browser.close()
+        sid = (self._ids() - before).pop()
+        from artquest.config import SESSIONS_DIR
+        from artquest.storage import session_strokes
+        d = SESSIONS_DIR / sid
+        strokes = session_strokes(d)
+        self.assertEqual([s.get("pcurve") for s in strokes], [None, 1.0, None])
+        self.assertEqual([s["pointer"] for s in strokes], ["pen", "pen", "mouse"])
+        self.assertAlmostEqual(strokes[1]["points"][0][3], 0.2, places=3, msg="记下来的力度是原始读数，不是过了曲线的")
+        old = rc.replay_enabled
+        rc.replay_enabled = lambda: True
+        try:
+            built = rc.rebuild(d)
+        finally:
+            rc.replay_enabled = old
+        self.assertEqual(built["replayed"], "node")
+        screen = Image.open(io.BytesIO(base64.b64decode(shot.split(",")[1]))).convert("RGB")
+        self.assertIsNone(ImageChops.difference(screen, built["image"].convert("RGB")).getbbox(), "重放和屏幕差了像素")
+
+    def test_fit_this_screen_makes_a_canvas_the_shape_of_the_room_it_gets(self):
+        """选画布里的「贴合屏幕」：画布的形状就是画画屏留给它的那块地方，进去之后上下左右都摆满。"""
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(viewport={"width": 1194, "height": 802}, device_scale_factor=2)
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.set_default_timeout(15000)
+            page.add_init_script("localStorage.setItem('artquest.edition','pro'); localStorage.setItem('artquest.tour/2','1'); localStorage.setItem('artquest.acct_prompted','1');"
+                                 "localStorage.setItem('artquest.brief_off','1')")
+            page.goto(self.base)
+            page.wait_for_selector("#view-world:not(.hidden)", timeout=8000)
+            page.click("#btn-enter-world")
+            page.wait_for_selector("#quest-grid .quest-card")
+            page.click("#quest-grid .quest-card")
+            page.click("#btn-today")
+            page.wait_for_selector("#canvas-modal:not(.hidden) .cv-tile")
+            page.click('.cv-tile[data-v="fit"]')
+            self.assertEqual(page.eval_on_selector_all(".cv-tile.on", "e=>e.map(x=>x.dataset.v)"), ["fit"])
+            page.click("#canvas-go")
+            page.wait_for_selector("#view-draw:not(.hidden)")
+            page.wait_for_timeout(300)
+            m = page.evaluate("""() => { const c = document.querySelector('#canvas'), r = c.getBoundingClientRect(), s = document.querySelector('#view-draw .stage').getBoundingClientRect(),
+              d = document.querySelector('.dock').getBoundingClientRect(); return { cw: c.width, ch: c.height, w: r.width, h: r.height, sw: s.width, top: r.top, dockTop: d.top, dockBottom: d.bottom, ih: innerHeight }; }""")
+            self.assertGreater(m["w"], 1194 * 0.8, "横屏收起右栏，画布该占掉大半个屏宽")
+            self.assertGreater(m["cw"], m["w"] * 1.5, "像素按屏幕密度给，不是按 CSS 尺寸")
+            self.assertLess(m["dockTop"] - (m["top"] + m["h"]), 30, "画布底边贴着 dock")
+            self.assertLessEqual(m["dockBottom"], m["ih"] + 1)
+            self.assertEqual(errors, [])
+            browser.close()
+
     def test_the_daily_edition_is_untouched(self):
         with sync_playwright() as pw:
             browser = pw.chromium.launch(channel="chrome")

@@ -255,7 +255,7 @@ def _ingest(sid: str, events: List[DrawEvent], strokes: List[Stroke]) -> Dict[st
     if events:
         out["events"] = store.append_client(sid, "events", [e.record() for e in events])
     if strokes:
-        out["strokes"] = store.append_client(sid, "strokes", [{k: v for k, v in s.model_dump().items() if k != "brush" or v} for s in strokes])   # 没用自定义笔刷的笔画不多一个空项
+        out["strokes"] = store.append_client(sid, "strokes", [{k: v for k, v in s.model_dump().items() if k not in ("brush", "pcurve") or v} for s in strokes])   # 没用自定义笔刷的笔画不多一个空项
     return out
 
 

@@ -518,7 +518,8 @@ def paint_ops(events: List[Dict[str, Any]], strokes: List[Dict[str, Any]]) -> Li
             ops.append({"id": i, "kind": "stroke", "brush": s.get("tool"), "layer": s.get("layer") or "L1",
                         "color": s.get("color"), "size": s.get("size"), "opacity": s.get("opacity"),
                         "seed": s.get("seed") or 0, "points": s.get("points") or [],
-                        **({"custom": s["brush"]} if isinstance(s.get("brush"), dict) else {})})
+                        **({"custom": s["brush"]} if isinstance(s.get("brush"), dict) else {}),
+                        **({"pcurve": s["pcurve"]} if s.get("pcurve") else {})})
         elif i in by_op:
             p = by_op[i]
             ops.append({"id": i, "kind": p.get("kind"), **{k: p[k] for k in _LAYER_KEYS if k in p}})

@@ -183,6 +183,8 @@ class Stroke(BaseModel):
     engine: str = ""
     # 专业版的自定义笔刷：{name, base, p:{参数: 数}}。引擎按它重算这支笔（paint.js 的 brushFrom），所以每一笔自己带着。
     brush: Optional[Dict[str, Any]] = None
+    # 专业版真笔的力度曲线（0–1，见 paint.js beginStroke）：引擎按它把记下来的力度再算一遍，所以每一笔自己带着。points 里的力度永远是原始读数。
+    pcurve: Optional[float] = None
     zoom: float = 1.0
     # `None` in a slot means the device does not measure that channel — a mouse
     # reports a constant 0.5 pressure, which is not a reading
@@ -196,6 +198,14 @@ class Stroke(BaseModel):
             data = dict(data, op="erase")
         return data
 
+
+    @field_validator("pcurve")
+    @classmethod
+    def _tidy_pcurve(cls, v):
+        try:
+            return None if v is None else min(1.0, max(0.0, round(float(v), 2))) or None
+        except (TypeError, ValueError):
+            return None
 
     @field_validator("brush")
     @classmethod

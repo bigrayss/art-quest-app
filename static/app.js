@@ -2172,6 +2172,8 @@
     charcoal: { size: 2.2 }, ink: { size: 2.6 }, wash: { size: 5 }, oil: { size: 4 },
   };
   let tool = "pencil", color = "#222222", size = 4, opacity = 1, drawing = false, last = null, strokeCount = 0, curStroke = null;
+  // 下笔轻重：真笔的力度过一道曲线再给引擎（0 = 原样，1 = 轻轻画也出墨）。记在这台设备上，默认 1。
+  const penCurve = () => { const v = lsGet("artquest.pen_curve"); return v == null || v === "" || isNaN(+v) ? 1 : clamp(Math.round(+v * 100) / 100, 0, 1); };
   let customBrush = null;      // 专业版正在用的自定义笔刷 {id, name, base, p}；tool 还是它的 base，所以按工具统计的东西都不用改
   // 每一步撤销是整张画布的 ImageData（1024×704×4 ≈ 2.9 MB）。40 步 + 40 步重做最多 230 MB，
   // iPad 上这么大的内存来回申请释放会带来 GC 停顿；20 步已经远超孩子实际会连撤的步数（2026-10-12）。
@@ -2196,7 +2198,7 @@
   let pro = null, proLayer = "L1", proLayerN = 1, proOpN = 0, proDirty = null, proRaf = 0, proScale = 1;
   const DAILY_SIZE = [1024, 704], CANVAS_MIN = 256, CANVAS_MAX = 4096;
   const CANVAS_PRESETS = [["1024x704", "标准"], ["2048x1408", "高清"], ["1536x2048", "竖幅"],
-                          ["2048x2048", "方形"], ["2732x2048", "iPad 满屏"], ["custom", "自定义"]];
+                          ["2048x2048", "方形"], ["fit", "贴合屏幕"], ["custom", "自定义"]];
   const lsGet = (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } };
   const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
   // 研究组或网址可以把版本锁住（condition.edition / ?edition=pro）：锁了就不看学生自己存的那个，「我的」里的开关也收起来。
@@ -2269,7 +2271,9 @@
     s.seed = (Math.random() * 0x7fffffff) | 0;      // 纸纹从哪起、每根笔毛多长：记下来，重放用同一个
     // 自定义笔刷：改了哪几项跟着这一笔记下来，重放时引擎按同一份再算
     if (customBrush && customBrush.base === s.tool) s.brush = { name: customBrush.name, base: customBrush.base, p: Object.assign({}, customBrush.p) };
-    pro.beginStroke({ op: s.id, brush: s.tool, layer: s.layer, color: s.color, size: s.size, opacity: s.opacity, seed: s.seed, custom: s.brush });
+    // 真笔的力度曲线（见 paint.js beginStroke）：只有真的报力度的笔才带，跟着这一笔记下来
+    if (s.pressure_supported && penCurve() > 0) s.pcurve = penCurve();
+    pro.beginStroke({ op: s.id, brush: s.tool, layer: s.layer, color: s.color, size: s.size, opacity: s.opacity, seed: s.seed, custom: s.brush, pcurve: s.pcurve });
     proFeed(s.points[0]);
   }
   /** 当前图层能不能落笔。藏起来的图层画了也看不见，不如直接说。 */
@@ -2505,6 +2509,7 @@
       // 专业版：画在哪一层、用哪个随机种子、哪一版引擎——按日志重放缺一不可
       ...(s.engine ? { layer: s.layer, seed: s.seed, engine: s.engine } : {}),
       ...(s.brush ? { brush: s.brush } : {}),
+      ...(s.pcurve ? { pcurve: s.pcurve } : {}),
       t0_ms: Math.round(s.t0), points: s.points });
     visible.push(id);
     // the same stroke also lands in the unified event timeline, cross-referenced by id
@@ -2682,6 +2687,21 @@
     // 再被 overflow:hidden 切掉——test_no_edge_of_the_canvas_is_cut_off 守的就是这个。
     const avail = viewport.clientHeight;
     if (avail > 0) canvas.style.maxHeight = avail + "px";
+    // 这一屏留给画布的地方有多大：记下来，选画布时「贴合屏幕」按它定形状（见 fitCanvasSize）。
+    // 宽屏是格子，行列刚松开，画布区的宽高由格子定；单列排的时候只有右栏收起来高度才是定的。
+    if (stage && stage.clientWidth > 0) {
+      const off = document.body.classList.contains("brief-off"), isGrid = studio && getComputedStyle(studio).display === "grid";
+      const bh = isGrid || off ? stage.clientHeight : Math.round(innerHeight * 0.46);
+      if (bh > 0) {
+        let all = {};
+        try { all = JSON.parse(lsGet("artquest.stage_box") || "{}") || {}; } catch (e) { all = {}; }
+        const key = `${innerWidth}x${innerHeight}|${off ? 1 : 0}`;
+        if (!all[key] || all[key][0] !== stage.clientWidth || all[key][1] !== bh) {
+          const keys = Object.keys(all); if (keys.length > 8) delete all[keys[0]];
+          all[key] = [stage.clientWidth, bh]; lsSet("artquest.stage_box", JSON.stringify(all));
+        }
+      }
+    }
     // 画布是 1024:704（1.45），画布区通常比这更扁，于是画布总是**宽度先到顶**、
     // 高度余出一截。那一截不处理的话：居中会让三列的顶边各错开一半，
     // 全甩到底下又会在画布和 dock 之间裂出一条空带。
@@ -2983,10 +3003,12 @@
     if (!pro) return;
     const list = myBrushes(), cur = customBrush && list.find(b => b.id === customBrush.id);
     bsEd = cur ? bsCopy(cur) : (list.length ? bsCopy(list[0]) : bsNew());
+    $("#bs-feel").value = Math.round(penCurve() * 100);
     bsRender(); $("#brush-modal").classList.remove("hidden");
   }
   function bindBrushStudio() {
     $("#btn-brushes").onclick = openBrushStudio;
+    $("#bs-feel").oninput = (e) => lsSet("artquest.pen_curve", String(clamp(+e.target.value / 100, 0, 1)));   // 从下一笔起算
     $("#bs-close").onclick = () => $("#brush-modal").classList.add("hidden");
     $("#bs-use").onclick = () => {
       bsEd.name = ($("#bs-name").value || "").trim().slice(0, 12) || T("我的笔");
@@ -4497,19 +4519,38 @@
     document.body.classList.remove("booting");
   }
   /** 专业版：进任务之前先定画布（也可以在这里换回日常版）。→ true 开画 / false 不画了 */
+  /** 「贴合屏幕」：画画那一屏留给画布的那块地方有多大，画布就按它的形状、乘上屏幕的像素密度。
+   *  那块地方只有画画屏显示着才量得到（fitCanvas 每次量完记下来，按「窗口大小 + 右栏收没收」存）；
+   *  这台设备还没进过画画屏，就按版式里的固定尺寸估一个——形状差不了多少，进去之后 fitCanvas 照样会把它摆满。 */
+  function fitCanvasSize() {
+    const off = lsGet(BRIEF_KEY) === "1", key = `${innerWidth}x${innerHeight}|${off ? 1 : 0}`;
+    let box = null;
+    try { box = (JSON.parse(lsGet("artquest.stage_box") || "{}") || {})[key] || null; } catch (e) { box = null; }
+    if (!box) {
+      const wide = innerWidth >= 900 && innerHeight >= 600;
+      box = wide ? [innerWidth - 52 - 58 - (off ? 0 : 268), innerHeight - 126 - 72]
+                 : [innerWidth - 20, off ? innerHeight - 300 : innerHeight * 0.46];
+    }
+    const dpr = clamp(window.devicePixelRatio || 1, 1, 3);
+    let w = Math.max(200, box[0]) * dpr, h = Math.max(200, box[1]) * dpr;
+    const k = Math.min(1, CANVAS_MAX / Math.max(w, h));
+    return [clamp(Math.round(w * k / 2) * 2, CANVAS_MIN, CANVAS_MAX), clamp(Math.round(h * k / 2) * 2, CANVAS_MIN, CANVAS_MAX)];
+  }
   function askCanvas() {
     const modal = $("#canvas-modal"), seg = $("#cv-seg"), grid = $("#cv-presets"), cw = $("#cv-w"), ch = $("#cv-h");
     const paint = () => {
+      const fit = lsGet("artquest.canvas.fit") === "1", fitWH = fitCanvasSize();
+      if (fit) lsSet("artquest.canvas", fitWH.join("x"));          // 屏幕转过、右栏收放过，每次打开都重新量
       const ed = edition(), [w, h] = proCanvasSize(), key = `${w}x${h}`;
-      const custom = lsGet("artquest.canvas.custom") === "1" || !CANVAS_PRESETS.some(p => p[0] === key);
+      const custom = !fit && (lsGet("artquest.canvas.custom") === "1" || !CANVAS_PRESETS.some(p => p[0] === key));
       seg.querySelectorAll("button").forEach(b => b.classList.toggle("active", b.dataset.edition === ed));
       seg.parentElement.classList.toggle("locked", !!editionLock());
       $("#cv-pro").classList.toggle("hidden", ed !== "pro");
       $("#cv-daily").classList.toggle("hidden", ed === "pro");
       grid.innerHTML = CANVAS_PRESETS.map(([v, t]) => {
         // 每格一个样：上面一块同样大的地方放画布的形状（按比例），下面一行名字、一行尺寸
-        const [pw, ph] = v === "custom" ? [w, h] : v.split("x").map(Number), k = 46 / Math.max(pw, ph);
-        const on = v === "custom" ? custom : !custom && v === key;
+        const [pw, ph] = v === "custom" ? [w, h] : v === "fit" ? fitWH : v.split("x").map(Number), k = 46 / Math.max(pw, ph);
+        const on = v === "custom" ? custom : v === "fit" ? fit : !custom && !fit && v === key;
         return `<button class="cv-tile${on ? " on" : ""}" data-v="${v}" aria-pressed="${on}">
           <span class="cv-shape"><i style="width:${Math.max(10, Math.round(pw * k))}px;height:${Math.max(10, Math.round(ph * k))}px"></i></span>
           <b>${t}</b><small data-no-i18n>${v === "custom" && !custom ? "…" : `${pw} × ${ph}`}</small></button>`;
@@ -4518,14 +4559,16 @@
       cw.value = w; ch.value = h;
       grid.querySelectorAll("[data-v]").forEach(b => b.onclick = () => {
         lsSet("artquest.canvas.custom", b.dataset.v === "custom" ? "1" : "0");
-        if (b.dataset.v !== "custom") lsSet("artquest.canvas", b.dataset.v);
+        lsSet("artquest.canvas.fit", b.dataset.v === "fit" ? "1" : "0");
+        if (b.dataset.v === "fit") lsSet("artquest.canvas", fitWH.join("x"));
+        else if (b.dataset.v !== "custom") lsSet("artquest.canvas", b.dataset.v);
         paint();
       });
     };
     seg.querySelectorAll("button").forEach(b => b.onclick = () => { if (!editionLock()) lsSet("artquest.edition", b.dataset.edition); paint(); });
     const custom = () => {
       const w = clamp(Math.round(+cw.value) || DAILY_SIZE[0], CANVAS_MIN, CANVAS_MAX), h = clamp(Math.round(+ch.value) || DAILY_SIZE[1], CANVAS_MIN, CANVAS_MAX);
-      lsSet("artquest.canvas", `${w}x${h}`); paint();
+      lsSet("artquest.canvas.fit", "0"); lsSet("artquest.canvas", `${w}x${h}`); paint();
     };
     cw.onchange = custom; ch.onchange = custom;
     paint();

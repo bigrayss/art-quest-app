@@ -278,12 +278,17 @@
   // =====================================================================
   //  一笔
   // =====================================================================
-  /** opts: { op, brush, layer, color, size, opacity, seed, custom }——custom = {base, p}，有它就不看 brush */
+  /** opts: { op, brush, layer, color, size, opacity, seed, custom, pcurve }——custom = {base, p}，有它就不看 brush。
+   *  pcurve（0–1）= 真笔的力度曲线：0 是原样（线性），1 是开方。Apple Pencil 平常画的力度只有 0.15–0.45，
+   *  而这些笔是按「正常力度 ≈ 0.6」调的——不过一道曲线，真笔画出来的线又细又淡。开方把 0.3 抬到 0.55。
+   *  这个数跟着每一笔记进日志，重放用同一个；没有它（旧日志、鼠标、手指）就是 0，像素和以前一样，所以不用升 ENGINE。 */
+  const curveP = (p, k) => { p = clamp(+p || 0, 0, 1); return k > 0 ? p + (Math.sqrt(p) - p) * k : p; };
   D.beginStroke = function (o) {
     const b = o.custom ? brushFrom(o.custom) : (BRUSHES[o.brush] || BRUSHES.pencil), layer = this.layer(o.layer) || this.layers[this.layers.length - 1];
     const r = rng(o.seed);
     const st = this.stroke = {
       op: o.op, b, layer, rgb: parseColor(o.color), size: +o.size || 8, opacity: clamp(+o.opacity || 1, 0, 1),
+      pc: clamp(+o.pcurve || 0, 0, 1),
       seed: o.seed | 0, n: 0, dist: 0, carry: 0, sx: 0, sy: 0, lx: 0, ly: 0, lp: 0, lt: 0, ltilt: 0,
       dx: 1, dy: 0, speed: 0, simP: 0.5, bbox: null,
       g: b.grain ? grain(b.grain) : null,
@@ -311,7 +316,7 @@
     if (st.n === 0) {
       st.sx = st.lx = x; st.sy = st.ly = y; st.lt = tMs || 0; st.ltilt = tilt;
       st.simP = b.sim === "speed" ? 0.55 : (b.sim || 0.6);
-      st.lp = pressure == null ? st.simP : pressure;
+      st.lp = pressure == null ? st.simP : curveP(pressure, st.pc);
       st.n = 1;
       return this._stamp(st, x, y, st.lp, tilt);
     }
@@ -331,7 +336,7 @@
       // 没有压感的设备：毛笔按速度算（走得快就细），别的笔给一个固定力度
       const target = b.sim === "speed" ? clamp(1.05 - st.speed * 0.42, 0.18, 1) : (b.sim || 0.6);
       st.simP = lerp(st.simP, target, 0.25); p = st.simP;
-    } else p = pressure;
+    } else p = curveP(pressure, st.pc);
     const p0 = st.lp, t0 = st.ltilt;
     let d = st.carry;
     for (;;) {
@@ -579,7 +584,7 @@
   D.apply = function (op) {
     switch (op.kind) {
       case "stroke": {
-        this.beginStroke({ op: op.id, brush: op.brush, layer: op.layer, color: op.color, size: op.size, opacity: op.opacity, seed: op.seed, custom: op.custom });
+        this.beginStroke({ op: op.id, brush: op.brush, layer: op.layer, color: op.color, size: op.size, opacity: op.opacity, seed: op.seed, custom: op.custom, pcurve: op.pcurve });
         (op.points || []).forEach(p => this.strokeTo(p[0], p[1], p[3] == null ? null : p[3], p[4] == null ? null : p[4], p[5] == null ? null : p[5], p[2]));
         return this.endStroke();
       }

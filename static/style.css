@@ -2803,3 +2803,9 @@ body.brief-off #view-draw .brief { display:none; }
   body.brief-off .stage > .canvas-viewport { flex:0 1 auto; min-height:0; max-height:100%; }
   body.brief-off #view-draw canvas { max-height:none; }
 }
+
+/* 我的笔刷面板顶上：下笔轻重（真笔的力度曲线） */
+.bs-feel { display:flex; align-items:center; gap:8px; padding:8px 12px; border:2px solid var(--line); border-radius:var(--r); font-size:.875rem; }
+.bs-feel b { flex:0 0 auto; margin-right:4px; }
+.bs-feel small { flex:0 0 auto; color:var(--muted); }
+.bs-feel input { flex:1 1 auto; min-width:0; }
