@@ -550,11 +550,79 @@ class ProEdition(unittest.TestCase):
                     route.abort("connectionreset")
                 page.route("**/submit", cut)
                 page.click("#btn-submit")
-                page.wait_for_selector("#view-result:not(.hidden), #view-final:not(.hidden)", timeout=30000)
+                page.wait_for_selector("#view-survey:not(.hidden)", timeout=30000)
                 self.assertEqual(dialogs, [], "不该弹提交失败")
                 self.assertEqual(len(seen), 2)
                 self.assertEqual(errors, [])
                 browser.close()
+
+    def test_leaving_without_saving_goes_back_at_once(self):
+        """「不保存，直接切换」：马上回任务页，不等服务器；那张画在后台标成放弃，不算完成。"""
+        before = self._ids()
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(viewport={"width": 1366, "height": 900})
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            _, _, stroke = self._paint(page)
+            for i in range(3):
+                stroke(200 + i * 120, 300, 200, 90)
+            held = []
+            page.route("**/abandon", lambda route: (held.append(route), None)[1])      # 服务器迟迟不回
+            page.click("#btn-back-draw")
+            page.click("#btn-leave-drop")
+            page.wait_for_selector("#view-quest:not(.hidden)", timeout=1500)
+            self.assertTrue(page.is_hidden("#overlay") if page.query_selector("#overlay") else True)
+            page.wait_for_timeout(1500)
+            self.assertEqual(len(held), 1, "招呼还是要打的，只是不让人等")
+            held[0].continue_()
+            page.wait_for_timeout(1200)
+            self.assertEqual(errors, [])
+            browser.close()
+        sid = (self._ids() - before).pop() if (self._ids() - before) else None
+        metas = [self._get(f"/api/sessions/{i}") for i in ([sid] if sid else [])]
+        self.assertTrue(metas, "画过的不删，标成放弃")
+        self.assertEqual(metas[0]["status"], "abandoned")
+
+    def test_the_pro_edition_skips_scoring_and_asks_a_skippable_self_rating(self):
+        """专业版交了画不打分、不出反馈，直接到一张自评；自评可以整张跳过，也可以答。"""
+        import os
+        shots = os.environ.get("ARTQUEST_SHOTS")
+        for answer in (False, True):
+            before = self._ids()
+            with self.subTest(answer=answer), sync_playwright() as pw:
+                browser = pw.chromium.launch(channel="chrome")
+                page = browser.new_page(viewport={"width": 1194, "height": 834})
+                errors = []
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                _, _, stroke = self._paint(page)
+                for i in range(5):
+                    stroke(200 + i * 120, 300 + (i % 2) * 200, 200, 90)
+                page.click("#btn-submit")
+                page.wait_for_selector("#view-survey:not(.hidden)", timeout=30000)
+                self.assertTrue(page.is_hidden("#view-result"), "没有打分和反馈那一屏")
+                self.assertEqual(page.locator("#survey .sq").count(), 3)
+                self.assertTrue(page.is_visible("#btn-survey-skip"))
+                if shots and not answer:
+                    page.screenshot(path=shots + "/pro_self_rating.png")
+                if answer:
+                    page.click('#survey .sq[data-key="confidence"] button[data-v="4"]')
+                    page.click("#btn-survey-submit")
+                else:
+                    page.click("#btn-survey-skip")
+                page.wait_for_selector("#view-final:not(.hidden)", timeout=15000)
+                page.wait_for_timeout(800)
+                self.assertTrue(page.is_hidden("#final-scores") or page.inner_text("#final-scores").strip() == "")
+                self.assertEqual(errors, [])
+                browser.close()
+            meta = self._get(f"/api/sessions/{(self._ids() - before).pop()}")
+            self.assertEqual(meta["status"], "done")
+            self.assertEqual(meta["condition"]["scoring"], "off")
+            self.assertEqual(meta["condition"]["feedback_source"], "none")
+            self.assertEqual(meta["before"]["scores"]["backend"], "off")
+            self.assertEqual([c for c in (meta.get("calls") or []) if c.get("purpose") in ("score", "review")], [])
+            if answer:
+                self.assertEqual(((meta.get("questionnaire") or {}).get("answers") or meta.get("questionnaire") or {}).get("confidence"), 4)
 
     def test_the_daily_edition_is_untouched(self):
         with sync_playwright() as pw:

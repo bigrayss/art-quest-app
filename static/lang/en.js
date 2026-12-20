@@ -462,6 +462,7 @@ window.ARTQUEST_LANG_EN = {
   "正在完成提交…": "Completing your submission…",
   "正在查看你的画…": "Looking at your drawing…",
   "正在保存笔画…": "Saving your strokes…",
+  "正在保存这张画…": "Saving your drawing…",
   "删除「": "Delete the class \"",
   "」这个班": "\"",
   "删除「{name}」？班级码会作废，这个班的补充课件一起删掉。": "Delete \"{name}\"? Its class code stops working and its extra courseware is removed. ",

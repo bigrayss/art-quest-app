@@ -1568,6 +1568,10 @@ def create_session(body: CreateSession, request: Request):
     condition = study_mod.resolve_condition(body.condition, st.get("group", ""))
     if quest.get("time_limit_sec") and not condition.get("time_limit_sec"):
         condition["time_limit_sec"] = quest["time_limit_sec"]
+    # 专业版不走「打分 + 反馈」那一步（2026-12-21 用户定）：这套九维量表和反馈是给孩子的，专业版是本科生、研究生在画。
+    # 交了画直接到一张可以跳过的自评。写进冻结的 condition——这一局实际经历的就是这样，分析时一眼看得出。
+    if (body.canvas.edition or "") == "pro":
+        condition.update(scoring="off", feedback_source="none", questionnaire=True)
     # 界面语言此刻冻进 session：之后评分、反馈、陪伴都按它，task 快照记的也是孩子看到的那一版
     lang = i18n.pick_lang(request)
     quest = i18n.quest_for(quest, lang)

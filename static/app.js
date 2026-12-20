@@ -4706,7 +4706,8 @@
   }
   async function leaveTask(save) {
     leaveModal.classList.add("hidden");
-    overlay(save ? "正在保存…" : "正在完成提交…");
+    if (!save) return dropTask();
+    overlay("正在保存…");
     stopTimers();
     try {
       const pending = await flushLog();
@@ -4730,6 +4731,24 @@
     await loadCollection();
     renderQuests();
     show("quest");
+  }
+  /** 「不保存，直接切换」：马上回任务页，不让人等（2026-12-21 用户：点了不保存还转一圈「正在完成提交…」）。
+   *  以前这里要等最后几笔的记录传完、服务器回话才放人，网慢的时候要等十几秒，那句提示也不对。
+   *  给服务器的那声招呼放到后台去说：这张画标成「放弃」（不进画廊、不算完成），一笔没画的直接删。 */
+  function dropTask() {
+    stopTimers();
+    const sid = state.sessionId, t = elapsed();
+    state.sessionId = null; state.feedback = null; state.phase = "before";
+    renderQuests();
+    show("quest");
+    (async () => {
+      try {
+        const pending = await flushLog();
+        await api(`${API}/sessions/${sid}/abandon`, { method: "POST",
+          body: JSON.stringify({ elapsed_ms: t, reason: "wrong_task", pending }) });
+      } catch (e) { console.warn("leave failed", e); }
+      try { await loadCollection(); if (curView() === "quest") renderQuests(); } catch (e) { /* 下次进任务页再取 */ }
+    })();
   }
   $("#btn-back-draw").onclick = askToLeave;
   $("#btn-leave-keep").onclick = () => leaveModal.classList.add("hidden");
@@ -4854,7 +4873,7 @@
     const image = canvas.toDataURL("image/png");
     try {
       const pending = await flushLog();
-      overlay("正在查看你的画…");
+      overlay(pro ? "正在保存这张画…" : "正在查看你的画…");      // 专业版不打分，没有「查看」这回事
       const r = await submitImage("before", { image, elapsed_ms: elapsed(), pending });
       state.before = { image, scores: r.scores };
       state.cheerPending = true;    // 保存成功了：下一屏的精灵播一次 happy
@@ -5009,7 +5028,9 @@
     state.revised = session.revised;   // the trail must show ✨进化关 correctly on the survey too
     document.querySelector("#view-survey .sq-hard")?.classList.toggle("hidden", isBank(state.quest));
     if (isBank(state.quest)) { renderBankSurvey(); show("survey"); return; }   // 首访：三题各可跳过，简单版也问（有「跳过」）
-    if (state.condition.questionnaire && !isSimple()) { renderSurvey(); show("survey"); return; }
+    // 专业版：没有打分和反馈那一步，交完到这张自评（三题，都可以不答，「跳过」在旁边）
+    const proDone = ((session.canvas || {}).edition || "") === "pro";
+    if (proDone || (state.condition.questionnaire && !isSimple())) { renderSurvey(); show("survey"); return; }
     showFinal(session, beforeImg, afterImg, comparison);
   }
 
@@ -5051,7 +5072,9 @@
     // from whether this artwork got feedback: a no-intervention arm can still
     // let a child see their cumulative practice without being told about *this*
     // drawing.
-    const showScores = (state.condition.growth_display || "full") === "full";
+    // 没打分的（专业版、scoring off 的组）没有分可摆：整块不出现，不画一张空的图
+    const hasScores = Object.keys(((session.after || {}).scores || {}).dims || {}).length > 0;
+    const showScores = hasScores && (state.condition.growth_display || "full") === "full";
     const scores = $("#final-scores");
     scores.classList.toggle("hidden", !showScores);
     if (showScores) renderScores(scores, session.after.scores, session.before.scores);
