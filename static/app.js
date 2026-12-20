@@ -1893,6 +1893,15 @@
     }
     // 老师：两个分页——课程库（所有的课 + 上传）、我的班级（班级码、班上的课、交上来的画）
     const lib = cl.tab !== "classes";
+    // 给学生出题的三步，两个分页上都摆着：最容易漏的是第三步（课没勾到班上，学生看不到）
+    const steps = `<ol class="cl-steps">
+        <li><button data-step="new"><b>新建一节课，写题目</b><span>点「新建一节课」，在「画画任务」那一栏出题。不传课件也行。</span></button></li>
+        <li><button data-step="classes"><b>建一个班</b><span>在「我的班级」里建班，会得到一个六位的班级码。</span></button></li>
+        <li><button data-step="classes"><b>把课勾到班上</b><span>在「这个班上的课」里勾上它。学生在「课堂」输入班级码，点开这节课就能画。</span></button></li></ol>`;
+    const bindSteps = (root) => root.querySelectorAll(".cl-steps [data-step]").forEach(b => b.onclick = () => {
+      if (b.dataset.step === "new") return newLesson("");
+      cl.tab = "classes"; clToast(""); renderClassHome();
+    });
     bar.innerHTML = `<div class="tfilter cl-tabs"><button data-cltab="library" class="${lib ? "on" : ""}">课程库<b data-no-i18n>${cl.lessons.length}</b></button>
       <button data-cltab="classes" class="${lib ? "" : "on"}">我的班级<b data-no-i18n>${cl.classes.length}</b></button></div>`;
     bar.querySelectorAll("[data-cltab]").forEach(b => b.onclick = () => { cl.tab = b.dataset.cltab; clToast(""); renderClassHome(); });
@@ -1902,6 +1911,7 @@
       list.innerHTML = `<div class="cl-hero"><div><h2>课程库</h2><p>已有的课件传上来就是一节课：PDF 学生往下滚着看，PPT 一页一页放映。也可以把参考课例复制一份来改。</p></div>
           <div class="cl-hero-acts"><button class="primary" id="cl-up-lesson">上传 PDF</button><button class="primary" id="cl-up-ppt-btn">上传 PPT</button><button class="secondary" id="cl-new-lesson">新建一节课</button></div>
           <input type="file" id="cl-up-file" accept=".pdf" hidden><input type="file" id="cl-up-ppt" accept=".ppt,.pptx" hidden></div>
+        ${steps}
         <h3 class="cl-h">我的课<span class="cl-count" data-no-i18n>${mine.length}</span></h3>
         <div class="cl-grid">${mine.map((l, i) => lessonCard(l, i + refs.length)).join("")}
           <div class="cl-drop"><span class="cl-plus" data-no-i18n>＋</span><b>上传课件</b>
@@ -1911,7 +1921,7 @@
         <div class="cl-grid">${cl.pub.map((l, i) => lessonCard(l, i + refs.length)).join("")}</div>
         <h3 class="cl-h">参考课例<span class="cl-count" data-no-i18n>${refs.length}</span><span class="cl-dim cl-h-note">勾到班上，学生输班级码才看得到</span></h3>
         <div class="cl-grid">${refs.map(lessonCard).join("")}</div>`;
-      bindLessonCards(list);
+      bindLessonCards(list); bindSteps(list);
       $("#cl-new-lesson").onclick = () => newLesson("");
       $("#cl-up-lesson").onclick = $("#cl-drop-pdf").onclick = () => $("#cl-up-file").click();
       $("#cl-up-ppt-btn").onclick = $("#cl-drop-ppt").onclick = () => $("#cl-up-ppt").click();
@@ -1921,6 +1931,7 @@
     const w = (cl.work || {}).work || [], kinds = { practice: "课堂练习", homework: "课后作业" };
     box.innerHTML = `<div class="cl-hero"><div><h2>我的班级</h2><p>建一个班，把班级码写在黑板上，学生在「课堂」里输入它就进来了。</p></div>
         <div class="cl-join"><input id="cl-name" type="text" maxlength="40" aria-label="新班级" placeholder="例如 五（2）班"><button class="primary" id="cl-new">建班</button></div></div>
+      ${steps}
       ${!cl.cls ? "" : `<div class="cl-classes">${cl.classes.map(c => `<button class="cl-class${c.code === cl.cur ? " on" : ""}" data-code="${c.code}">
         <b data-no-i18n>${escapeHtml(c.name)}</b><span class="cl-codebig" data-no-i18n>${c.code}</span><span class="cl-dim">${c.n_members} 人已加入</span></button>`).join("")}</div>
       <div class="cl-panel"><h3 class="cl-h">这个班上的课</h3><p class="cl-dim">勾上的课，学生输入班级码就能看到。</p>
@@ -1934,6 +1945,7 @@
         ${r.image ? `<img src="${r.image}" alt="" loading="lazy">` : `<span class="cl-blank">还在画</span>`}
         <b data-no-i18n>${escapeHtml(r.student || "")}</b><span class="cl-dim">${kinds[r.task_kind] || ""}</span><span class="cl-dim" data-no-i18n>${escapeHtml(r.task_title || "")}</span></button>`).join("")
         : `<p class="cl-dim">还没有人交。</p>`}</div></div>`}`;
+    bindSteps(box);
     $("#cl-new").onclick = async () => {
       const name = $("#cl-name").value.trim(); if (!name) return;
       try { const c = await api(`${API}/classroom/classes`, { method: "POST", body: JSON.stringify({ name }) }); cl.cur = c.code; cl.tab = "classes"; openClass(); }

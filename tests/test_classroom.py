@@ -710,7 +710,15 @@ class ClassroomInTheBrowser(unittest.TestCase):
             tpage.goto(self.base + "/teacher")
             tpage.wait_for_selector("body.teacher")
             tpage.click('.tab[data-tab="class"]')
-            tpage.click("#cl-new-lesson")
+            # 出题的三步摆在页面上：第一步直接开一节新课，后两步带到「我的班级」
+            tpage.wait_for_selector(".cl-steps li:visible")
+            self.assertEqual(tpage.locator(".cl-steps li:visible").count(), 3)
+            if SHOTS:
+                tpage.screenshot(path=SHOTS + "/teacher_steps.png")
+            tpage.locator(".cl-steps li:visible").nth(2).locator("button").click()
+            tpage.wait_for_selector("#cl-new:visible")
+            self.assertEqual(tpage.locator(".cl-steps li:visible").count(), 3)
+            tpage.locator(".cl-steps li:visible").nth(0).locator("button").click()
             tpage.wait_for_selector("#class-edit:not(.hidden) #ed-title")
             tpage.fill("#ed-title", "会跳舞的线")
             tpage.fill("#ed-summary", "用线条画出动起来的感觉。")
